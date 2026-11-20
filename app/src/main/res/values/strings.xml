@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BYD截图</string>
+    <string name="tutorial_title">截图怎么用</string>
+    <string name="tutorial_body">圆圈会浮在所有画面上面。\n\n单击：截取整个屏幕，直接保存到相册。\n双击：截取后可以框选剪切，也能涂鸦、打码、加箭头、方框和文字。保存时可以选择目录。\n长按：退出截图。\n拖动：把圆圈挪开。\n\n每次重新打开，系统都会询问一次是否允许截屏。点「立即开始」后，圆圈就会出现。</string>
+    <string name="tutorial_start">开始使用</string>
+    <string name="need_overlay">要先允许「显示在其他应用上层」，圆圈才能浮在屏幕上。</string>
+    <string name="go_overlay">去开启</string>
+    <string name="need_capture">点下面的按钮，在系统弹窗里选择「立即开始」。</string>
+    <string name="go_capture">允许截屏</string>
+    <string name="saved">已保存到相册</string>
+    <string name="shot_taken">已截图</string>
+    <string name="save_failed">保存失败</string>
+    <string name="capture_failed">截图失败，请重新打开并允许截屏</string>
+    <string name="projection_stopped">截屏权限已结束，请重新打开应用</string>
+    <string name="notif_channel">截图</string>
+    <string name="notif_title">BYD截图</string>
+    <string name="notif_text">单击截全屏，双击可编辑，长按退出</string>
+    <string name="notif_exit">退出</string>
+    <string name="tool_crop">框选</string>
+    <string name="tool_full">整屏</string>
+    <string name="tool_pen">画笔</string>
+    <string name="tool_mosaic">马赛克</string>
+    <string name="tool_arrow">箭头</string>
+    <string name="tool_box">方框</string>
+    <string name="tool_text">文字</string>
+    <string name="tool_undo">撤销</string>
+    <string name="tool_redo">重做</string>
+    <string name="cancel">取消</string>
+    <string name="save">保存</string>
+    <string name="add_text">添加</string>
+    <string name="text_hint">输入文字</string>
+    <string name="text_size">字号</string>
+    <string name="choose_folder">选择保存到的目录</string>
+    <string name="saved_folder">已保存到所选目录</string>
+</resources>
