@@ -31,6 +31,7 @@ class MainActivity : AppCompatActivity() {
     private var captureLaunched = false
     private var waitingForOverlay = false
     private var launchJson = ""
+    private var launchReady = false
     private var launchGateOpen = false
     private var launchDialog: AlertDialog? = null
     private var launchText: TextView? = null
@@ -85,7 +86,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (launchDialog?.isShowing == true) return
+        if (launchDialog?.isShowing == true || !launchGateOpen) return
         if (OverlayService.isRunning) {
             finish()
             return
@@ -148,7 +149,7 @@ class MainActivity : AppCompatActivity() {
         if (LaunchIntent.openedByXiaodi(intent)) {
             // 确认小迪参数后，这里直接全屏截图并保存，不再走教程。
         }
-        showLaunchDialog()
+        if (launchReady) showLaunchDialog()
     }
 
     private fun showLaunchDialog() {
@@ -193,6 +194,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (tutorialDone) advance()
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        launchReady = true
+        if (launchJson.isNotEmpty() && !launchGateOpen) showLaunchDialog()
     }
 
     private fun showOverlayPrompt() {
