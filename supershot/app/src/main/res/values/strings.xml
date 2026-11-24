@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">超截</string>
     <string name="tutorial_title">超截怎么用</string>
-    <string name="tutorial_body">圆圈会浮在所有画面上面。\n\n单击：截取当前画面，拖动八个控制点调整范围。点画笔等工具会按当前范围进入编辑。点图钉可以把选区固定在屏幕上，拖动它，点叉删除。\n长按：退出超截。\n拖动：把圆圈挪开。编辑时也可以拖动工具栏，避开要操作的位置。\n\n每次重新打开，系统都会询问一次是否允许截屏。点「立即开始」后，圆圈就会出现。</string>
+    <string name="tutorial_body">圆圈会浮在所有画面上面。\n\n单击：截取当前画面，拖动八个控制点调整范围。点画笔等工具会按当前范围进入编辑。点图钉可以把选区固定在屏幕上，拖动它，点叉删除。\n长按：查看作者和代码来源。\n拖动：把圆圈挪开。编辑时也可以拖动工具栏，避开要操作的位置。\n\n退出请点通知里的「退出」。每次重新打开，系统都会询问一次是否允许截屏。点「立即开始」后，圆圈就会出现。</string>
     <string name="tutorial_start">开始使用</string>
     <string name="need_overlay">要先允许「显示在其他应用上层」，圆圈才能浮在屏幕上。</string>
     <string name="go_overlay">去开启</string>
@@ -15,7 +15,7 @@
     <string name="projection_stopped">截屏权限已结束，请重新打开应用</string>
     <string name="notif_channel">超截</string>
     <string name="notif_title">超截</string>
-    <string name="notif_text">单击框选，可编辑或固定到屏幕</string>
+    <string name="notif_text">单击框选，长按查看来源</string>
     <string name="notif_exit">退出</string>
     <string name="tool_pin">固定到屏幕</string>
     <string name="delete_pin">删除固定截图</string>
@@ -37,4 +37,8 @@
     <string name="choose_folder">选择保存到的目录</string>
     <string name="saved_folder">已保存到所选目录</string>
     <string name="move_toolbar">拖动工具栏</string>
+    <string name="source_title">来源</string>
+    <string name="source_author">作者</string>
+    <string name="source_code">代码</string>
+    <string name="source_close">关闭</string>
 </resources>

@@ -9,9 +9,12 @@ import android.app.Service
 import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -22,6 +25,10 @@ import android.util.DisplayMetrics
 import android.view.Display
 import android.view.Gravity
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -41,6 +48,7 @@ class OverlayService : Service() {
     private var bubbleView: BubbleView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var editor: EditorOverlay? = null
+    private var sourceRoot: FrameLayout? = null
     private val pins = mutableListOf<PinnedShot>()
     private var busy = false
     private var saving = false
@@ -259,7 +267,9 @@ class OverlayService : Service() {
         val size = dp(76)
         val view = BubbleView(this).apply {
             onSingle = { captureEdit() }
-            onLong = { if (editor?.isShowing() != true) exit() }
+            onLong = {
+                if (editor?.isShowing() != true) showSource()
+            }
             onDrag = { dx, dy -> moveBubble(dx, dy) }
             onDragEnd = { persistBubble() }
         }
@@ -381,6 +391,7 @@ class OverlayService : Service() {
         }
         editor?.dismiss()
         editor = null
+        dismissSource()
         pins.toList().forEach { it.dismiss() }
         pins.clear()
         val view = bubbleView
@@ -409,6 +420,104 @@ class OverlayService : Service() {
         } catch (_: Exception) {
         }
         stopSelf()
+    }
+
+    private fun showSource() {
+        if (sourceRoot != null) {
+            dismissSource()
+            return
+        }
+        val (screenWidth, screenHeight) = screenPixels()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+            isClickable = true
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(0xF01C1E24.toInt())
+            }
+        }
+        card.addView(TextView(this).apply {
+            text = getString(R.string.source_title)
+            setTextColor(Color.WHITE)
+            textSize = 20f
+        })
+        card.addView(sourceButton(R.string.source_author, "https://github.com/z-juln"))
+        card.addView(sourceButton(R.string.source_code, "https://github.com/z-juln/byd-apps"))
+        card.addView(sourceButton(R.string.source_close, null))
+        val frame = FrameLayout(this).apply {
+            setBackgroundColor(0x99000000.toInt())
+            setOnClickListener { dismissSource() }
+            addView(card, FrameLayout.LayoutParams(
+                dp(320),
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER,
+            ))
+        }
+        val params = WindowManager.LayoutParams(
+            screenWidth,
+            screenHeight,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                fitInsetsTypes = 0
+                setFitInsetsIgnoringVisibility(true)
+            }
+        }
+        try {
+            windowManager.addView(frame, params)
+            sourceRoot = frame
+        } catch (_: Exception) {
+            toast(R.string.capture_failed)
+        }
+    }
+
+    private fun sourceButton(label: Int, url: String?): Button {
+        return Button(this).apply {
+            text = getString(label)
+            isAllCaps = false
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(if (url == null) 0xFF2A2E37.toInt() else 0xFF3D7EFF.toInt())
+            }
+            stateListAnimator = null
+            setOnClickListener {
+                if (url == null) dismissSource() else openLink(url)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(12) }
+        }
+    }
+
+    private fun openLink(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            dismissSource()
+        } catch (_: Exception) {
+            toast(R.string.save_failed)
+        }
+    }
+
+    private fun dismissSource() {
+        val view = sourceRoot ?: return
+        sourceRoot = null
+        try {
+            windowManager.removeView(view)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun screenPixels(): Pair<Int, Int> {
+        val (width, height, _) = screenSize()
+        return width to height
     }
 
     private fun toast(message: Int) {
