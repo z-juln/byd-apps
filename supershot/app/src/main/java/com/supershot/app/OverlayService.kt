@@ -1,4 +1,4 @@
-package com.bydshot.app
+package com.supershot.app
 
 import android.app.Activity
 import android.app.Notification
@@ -41,7 +41,7 @@ class OverlayService : Service() {
     private var bubbleView: BubbleView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var editor: EditorOverlay? = null
-    private val shotFeedback by lazy { ShotFeedback(this, windowManager) }
+    private val pins = mutableListOf<PinnedShot>()
     private var busy = false
     private var saving = false
     private var stopping = false
@@ -120,50 +120,14 @@ class OverlayService : Service() {
         super.onDestroy()
     }
 
-    private fun captureFull() {
-        if (busy || stopping) return
-        busy = true
-        setBubbleTouchable(false)
-        grabber?.capture { bitmap ->
-            busy = false
-            if (stopping) {
-                bitmap?.recycle()
-                return@capture
-            }
-            if (bitmap == null) {
-                setBubbleTouchable(true)
-                toast(R.string.capture_failed)
-                return@capture
-            }
-            shotFeedback.show(bitmap)
-            io.execute {
-                val ok = ImageStore.save(this, bitmap)
-                bitmap.recycle()
-                mainHandler.post {
-                    if (stopping) return@post
-                    setBubbleTouchable(true)
-                    if (ok) {
-                        bubbleView?.flashSaved()
-                        toast(R.string.saved)
-                    } else {
-                        shotFeedback.dismiss()
-                        toast(R.string.save_failed)
-                    }
-                }
-            }
-        } ?: run {
-            busy = false
-            setBubbleTouchable(true)
-            toast(R.string.capture_failed)
-        }
-    }
-
     private fun captureEdit() {
         if (busy || stopping || editor?.isShowing() == true) return
         busy = true
         setBubbleTouchable(false)
+        setPinsVisible(false)
         grabber?.capture { bitmap ->
             busy = false
+            setPinsVisible(true)
             if (stopping) {
                 bitmap?.recycle()
                 return@capture
@@ -177,6 +141,7 @@ class OverlayService : Service() {
         } ?: run {
             busy = false
             setBubbleTouchable(true)
+            setPinsVisible(true)
         }
     }
 
@@ -186,6 +151,9 @@ class OverlayService : Service() {
             windowManager = windowManager,
             onSave = { result -> onEditorSave(result) },
             onCancel = { closeEditor() },
+            onPin = { result, bounds ->
+                if (pinShot(result, bounds)) closeEditor()
+            },
             onSaveFailed = { toast(R.string.save_failed) },
         ).also { editor = it }
         try {
@@ -260,6 +228,23 @@ class OverlayService : Service() {
         }
     }
 
+    private fun pinShot(bitmap: Bitmap, bounds: android.graphics.RectF): Boolean {
+        val (screenWidth, screenHeight, _) = screenSize()
+        val shot = PinnedShot(this, windowManager, bitmap) { pins.remove(it) }
+        val shown = shot.show(bounds, screenWidth, screenHeight)
+        if (!shown) {
+            bitmap.recycle()
+            toast(R.string.save_failed)
+            return false
+        }
+        pins.add(shot)
+        return true
+    }
+
+    private fun setPinsVisible(visible: Boolean) {
+        pins.forEach { it.setVisible(visible) }
+    }
+
     private fun closeEditor() {
         editor?.dismiss()
         if (!stopping) setBubbleTouchable(true)
@@ -273,8 +258,7 @@ class OverlayService : Service() {
         val (screenWidth, screenHeight, _) = screenSize()
         val size = dp(76)
         val view = BubbleView(this).apply {
-            onSingle = { captureFull() }
-            onDouble = { captureEdit() }
+            onSingle = { captureEdit() }
             onLong = { if (editor?.isShowing() != true) exit() }
             onDrag = { dx, dy -> moveBubble(dx, dy) }
             onDragEnd = { persistBubble() }
@@ -345,7 +329,7 @@ class OverlayService : Service() {
     }
 
     private fun startInForeground() {
-        val channelId = "bydshot"
+        val channelId = "supershot"
         val manager = getSystemService(NotificationManager::class.java)
         if (manager.getNotificationChannel(channelId) == null) {
             manager.createNotificationChannel(
@@ -395,9 +379,10 @@ class OverlayService : Service() {
             unregisterComponentCallbacks(callbacks)
         } catch (_: Exception) {
         }
-        shotFeedback.dismiss()
         editor?.dismiss()
         editor = null
+        pins.toList().forEach { it.dismiss() }
+        pins.clear()
         val view = bubbleView
         bubbleView = null
         if (view != null) {
@@ -441,11 +426,11 @@ class OverlayService : Service() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     companion object {
-        const val ACTION_EXIT = "com.bydshot.app.EXIT"
+        const val ACTION_EXIT = "com.supershot.app.EXIT"
         private const val EXTRA_CODE = "code"
         private const val EXTRA_DATA = "data"
         private const val NOTIFICATION_ID = 7
-        private const val PREFS = "bydshot"
+        private const val PREFS = "supershot"
         private const val KEY_X = "bubble_x"
         private const val KEY_Y = "bubble_y"
         private const val BUBBLE_FLAGS =

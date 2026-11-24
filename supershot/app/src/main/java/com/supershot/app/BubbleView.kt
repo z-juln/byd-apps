@@ -1,4 +1,4 @@
-package com.bydshot.app
+package com.supershot.app
 
 import android.content.Context
 import android.graphics.Canvas
@@ -10,15 +10,11 @@ import android.view.View
 
 class BubbleView(context: Context) : View(context) {
     var onSingle: () -> Unit = {}
-    var onDouble: () -> Unit = {}
     var onLong: () -> Unit = {}
     var onDrag: (distanceX: Float, distanceY: Float) -> Unit = { _, _ -> }
     var onDragEnd: () -> Unit = {}
 
-    private var highlight = false
     private var dragging = false
-    private var suppressLongPress = false
-    private var doubleTapDown = false
     private val density = resources.displayMetrics.density
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF21C1E24.toInt() }
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -35,28 +31,15 @@ class BubbleView(context: Context) : View(context) {
     private val detector = GestureDetector(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(e: MotionEvent): Boolean {
-                // onDown runs after onDoubleTap for the second press. Keep that
-                // press from turning into a long-press exit once the button hides.
-                if (!doubleTapDown) suppressLongPress = false
-                doubleTapDown = false
-                return true
-            }
+            override fun onDown(e: MotionEvent): Boolean = true
 
-            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                onSingle()
-                return true
-            }
-
-            override fun onDoubleTap(e: MotionEvent): Boolean {
-                doubleTapDown = true
-                suppressLongPress = true
-                onDouble()
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
+                if (!dragging) onSingle()
                 return true
             }
 
             override fun onLongPress(e: MotionEvent) {
-                if (!dragging && !suppressLongPress) onLong()
+                if (!dragging) onLong()
             }
 
             override fun onScroll(
@@ -73,16 +56,7 @@ class BubbleView(context: Context) : View(context) {
     )
 
     init {
-        contentDescription = "截图"
-    }
-
-    fun flashSaved() {
-        highlight = true
-        invalidate()
-        postDelayed({
-            highlight = false
-            invalidate()
-        }, 700)
+        contentDescription = "超截"
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -100,7 +74,7 @@ class BubbleView(context: Context) : View(context) {
         val cx = width / 2f
         val cy = height / 2f
         val radius = size / 2f - ring.strokeWidth
-        ring.color = if (highlight) 0xFF3DDC84.toInt() else Color.WHITE
+        ring.color = Color.WHITE
         canvas.drawCircle(cx, cy, radius, fill)
         canvas.drawCircle(cx, cy, radius, ring)
         val inset = size * 0.30f

@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "BYDShot"
+rootProject.name = "SuperShot"
 include(":app")

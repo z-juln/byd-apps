@@ -5,3 +5,5 @@ build/
 captures/
 *.iml
 .DS_Store
+*.jks
+*.keystore

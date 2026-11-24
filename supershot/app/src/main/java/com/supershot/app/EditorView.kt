@@ -1,4 +1,4 @@
-package com.bydshot.app
+package com.supershot.app
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -22,20 +22,24 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 enum class Tool {
-    CROP, PEN, MOSAIC, ARROW, BOX, TEXT,
+    CROP, PEN, MOSAIC, ARROW, BOX, OVAL, TEXT,
 }
 
 class EditorView(
     context: Context,
     private val bitmap: Bitmap,
+    rangeMode: Boolean = true,
 ) : View(context) {
     var tool: Tool = Tool.CROP
+    var adjustingRange: Boolean = rangeMode
     var color: Int = 0xFFFF3B30.toInt()
     var onTextPoint: ((Float, Float) -> Unit)? = null
     var onTextTargetChanged: ((Boolean) -> Unit)? = null
+    var onHistoryChanged: (() -> Unit)? = null
     var textSize: Float = (bitmap.width / 28f).coerceIn(32f, 96f)
+    private var strokeLevel: Int = 40
 
-    private val crop = RectF(0f, 0f, bitmap.width.toFloat(), bitmap.height.toFloat())
+    private val crop = RectF()
     private val ops = mutableListOf<Op>()
     private val undoStack = mutableListOf<Edit>()
     private val redoStack = mutableListOf<Edit>()
@@ -84,6 +88,7 @@ class EditorView(
 
     init {
         isClickable = true
+        crop.set(if (rangeMode) initialCrop() else fullRect())
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -102,7 +107,32 @@ class EditorView(
         invalidate()
     }
 
+    fun resetAll() {
+        ops.clear()
+        undoStack.clear()
+        redoStack.clear()
+        dropActive()
+        selectedLabel = null
+        movingLabel = null
+        drag = Drag.NONE
+        userScale = 1f
+        transX = 0f
+        transY = 0f
+        textSize = (bitmap.width / 28f).coerceIn(32f, 96f)
+        crop.set(initialCrop())
+        invalidate()
+        onTextTargetChanged?.invoke(false)
+    }
+
+    fun isFullCrop(): Boolean = same(crop, fullRect())
+
     fun hasTextSelection(): Boolean = selectedLabel != null
+
+    fun strokeLevelProgress(): Int = strokeLevel.coerceIn(0, 100)
+
+    fun setStrokeLevel(progress: Int) {
+        strokeLevel = progress.coerceIn(0, 100)
+    }
 
     fun textSizeProgress(): Int {
         val span = maxTextSize() - minTextSize()
@@ -152,6 +182,8 @@ class EditorView(
         return out
     }
 
+    fun selectionBoundsInView(): RectF? = cropInView()?.let { RectF(it) }
+
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(0xFF101114.toInt())
         rebuildMatrix()
@@ -160,39 +192,35 @@ class EditorView(
         canvas.drawBitmap(bitmap, 0f, 0f, bitmapPaint)
         drawOps(canvas, ops, activeOp())
         canvas.restore()
-        if (!viewMatrix.invert(inverse)) return
-        val mapped = floatArrayOf(crop.left, crop.top, crop.right, crop.bottom)
-        viewMatrix.mapPoints(mapped)
-        val rect = RectF(mapped[0], mapped[1], mapped[2], mapped[3])
+        val rect = cropInView() ?: return
         canvas.save()
         canvas.clipOutRect(rect)
         canvas.drawColor(0x99000000.toInt())
         canvas.restore()
         border.strokeWidth = 3f * resources.displayMetrics.density
         canvas.drawRect(rect, border)
-        if (tool != Tool.CROP) return
-        val handleSize = 8f * resources.displayMetrics.density
-        val corners = arrayOf(
-            rect.left to rect.top,
-            rect.right to rect.top,
-            rect.left to rect.bottom,
-            rect.right to rect.bottom,
-        )
-        corners.forEach { (x, y) ->
-            canvas.drawRect(x - handleSize, y - handleSize, x + handleSize, y + handleSize, handle)
+        if (!adjustingRange) return
+        val radius = 16f * resources.displayMetrics.density
+        handlePoints(rect).forEach { (_, point) ->
+            canvas.drawCircle(point.x, point.y, radius, handle)
+            canvas.drawCircle(point.x, point.y, radius, border)
         }
     }
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
-        val point = toBitmap(event.x, event.y)
-        val grab = point != null && canDragTarget(point.x, point.y)
+        val grab = if (adjustingRange) {
+            hitHandle(event.x, event.y) != Drag.NONE
+        } else {
+            val point = toBitmap(event.x, event.y)
+            point != null && canDragTarget(point.x, point.y)
+        }
         val type = if (grab) PointerIcon.TYPE_GRAB else PointerIcon.TYPE_ARROW
         pointerIcon = PointerIcon.getSystemIcon(context, type)
         return true
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.pointerCount >= 2 || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+        if (!adjustingRange && (event.pointerCount >= 2 || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
             pinching = true
             if (drag != Drag.NONE) crop.set(cropAtDown)
             drag = Drag.NONE
@@ -224,6 +252,13 @@ class EditorView(
     }
 
     private fun down(x: Float, y: Float) {
+        if (adjustingRange) {
+            cropAtDown.set(crop)
+            drag = hitHandle(x, y)
+            val point = toBitmap(x, y) ?: return
+            downBmp.set(point)
+            return
+        }
         val point = toBitmap(x, y) ?: return
         downBmp.set(point)
         val label = textOnEdge(point.x, point.y)
@@ -231,9 +266,11 @@ class EditorView(
             beginTextMove(label)
             return
         }
-        if (tool != Tool.CROP && !same(crop, fullRect()) && onBorder(crop, point.x, point.y)) {
+        val edge = hitCrop(point.x, point.y)
+        val resizing = edge != Drag.NONE && edge != Drag.MOVE
+        if (resizing || (tool == Tool.CROP && edge != Drag.NONE)) {
             cropAtDown.set(crop)
-            drag = Drag.MOVE
+            drag = edge
             return
         }
         when (tool) {
@@ -244,7 +281,9 @@ class EditorView(
             Tool.PEN -> activePen = Pen(mutableListOf(PointF(point.x, point.y)), color, penWidth())
             Tool.MOSAIC -> activeMosaic = Mosaic(mutableListOf()).also { stamp(it, point.x, point.y) }
             Tool.ARROW -> activeArrow = Arrow(point.x, point.y, point.x, point.y, color, penWidth())
-            Tool.BOX -> activeBox = Box(point.x, point.y, point.x, point.y, color, penWidth())
+            Tool.BOX, Tool.OVAL -> activeBox = Box(
+                point.x, point.y, point.x, point.y, color, penWidth(), tool == Tool.OVAL,
+            )
             Tool.TEXT -> onTextPoint?.invoke(point.x, point.y)
         }
         invalidate()
@@ -269,7 +308,7 @@ class EditorView(
             Tool.PEN -> activePen?.points?.add(PointF(point.x, point.y))
             Tool.MOSAIC -> activeMosaic?.let { stamp(it, point.x, point.y) }
             Tool.ARROW -> activeArrow?.apply { x2 = point.x; y2 = point.y }
-            Tool.BOX -> activeBox?.apply { x2 = point.x; y2 = point.y }
+            Tool.BOX, Tool.OVAL -> activeBox?.apply { x2 = point.x; y2 = point.y }
             Tool.TEXT -> Unit
         }
         invalidate()
@@ -298,7 +337,9 @@ class EditorView(
         }
         if (drag != Drag.NONE) {
             if (point != null) resizeCrop(point.x, point.y)
-            if (!same(crop, cropAtDown)) push(Edit.CropChange(RectF(cropAtDown), RectF(crop)))
+            if (!adjustingRange && !same(crop, cropAtDown)) {
+                push(Edit.CropChange(RectF(cropAtDown), RectF(crop)))
+            }
             drag = Drag.NONE
             invalidate()
             return
@@ -323,7 +364,7 @@ class EditorView(
                     push(Edit.Add(arrow))
                 }
             }
-            Tool.BOX -> activeBox?.let { box ->
+            Tool.BOX, Tool.OVAL -> activeBox?.let { box ->
                 if (abs(box.x2 - box.x1) > 8f || abs(box.y2 - box.y1) > 8f) {
                     ops.add(box)
                     push(Edit.Add(box))
@@ -485,13 +526,13 @@ class EditorView(
             is Box -> {
                 stroke.color = op.color
                 stroke.strokeWidth = op.width
-                canvas.drawRect(
+                val rect = RectF(
                     min(op.x1, op.x2),
                     min(op.y1, op.y2),
                     max(op.x1, op.x2),
                     max(op.y1, op.y2),
-                    stroke,
                 )
+                if (op.oval) canvas.drawOval(rect, stroke) else canvas.drawRect(rect, stroke)
             }
             is Label -> {
                 textPaint.color = op.color
@@ -517,6 +558,7 @@ class EditorView(
     private fun push(edit: Edit) {
         undoStack.add(edit)
         redoStack.clear()
+        onHistoryChanged?.invoke()
     }
 
     private fun pop(from: MutableList<Edit>, onto: MutableList<Edit>, reverse: Boolean) {
@@ -544,6 +586,7 @@ class EditorView(
         }
         onto.add(edit)
         invalidate()
+        onHistoryChanged?.invoke()
     }
 
     private fun toBitmap(x: Float, y: Float): PointF? {
@@ -638,13 +681,76 @@ class EditorView(
         return 28f * resources.displayMetrics.density / fit
     }
 
-    private fun penWidth(): Float = (bitmap.width / 200f).coerceIn(4f, 18f)
+    private fun penWidth(): Float {
+        val minWidth = (bitmap.width / 500f).coerceIn(2f, 6f)
+        val maxWidth = (bitmap.width / 40f).coerceIn(18f, 72f)
+        return minWidth + (maxWidth - minWidth) * (strokeLevel.coerceIn(0, 100) / 100f)
+    }
 
-    private fun blockSize(): Float = (bitmap.width / 42f).coerceIn(16f, 56f)
+    private fun blockSize(): Float {
+        val minBlock = (bitmap.width / 90f).coerceIn(8f, 20f)
+        val maxBlock = (bitmap.width / 14f).coerceIn(40f, 140f)
+        return minBlock + (maxBlock - minBlock) * (strokeLevel.coerceIn(0, 100) / 100f)
+    }
 
     private fun minSize(): Float = (bitmap.width / 16f).coerceAtLeast(48f)
 
+    fun canUndo(): Boolean = undoStack.isNotEmpty()
+
+    fun canRedo(): Boolean = redoStack.isNotEmpty()
+
+    private fun cropInView(): RectF? {
+        if (width == 0 || height == 0) return null
+        rebuildMatrix()
+        if (!viewMatrix.invert(inverse)) return null
+        val mapped = floatArrayOf(crop.left, crop.top, crop.right, crop.bottom)
+        viewMatrix.mapPoints(mapped)
+        return RectF(mapped[0], mapped[1], mapped[2], mapped[3])
+    }
+
+    private fun handlePoints(rect: RectF): List<Pair<Drag, PointF>> {
+        val margin = 56f * resources.displayMetrics.density
+        val maxX = (width - margin).coerceAtLeast(margin)
+        val maxY = (height - margin).coerceAtLeast(margin)
+        val raw = listOf(
+            Drag.TL to PointF(rect.left, rect.top),
+            Drag.TR to PointF(rect.right, rect.top),
+            Drag.BL to PointF(rect.left, rect.bottom),
+            Drag.BR to PointF(rect.right, rect.bottom),
+            Drag.L to PointF(rect.left, rect.centerY()),
+            Drag.R to PointF(rect.right, rect.centerY()),
+            Drag.T to PointF(rect.centerX(), rect.top),
+            Drag.B to PointF(rect.centerX(), rect.bottom),
+        )
+        return raw.map { (drag, point) ->
+            drag to PointF(point.x.coerceIn(margin, maxX), point.y.coerceIn(margin, maxY))
+        }
+    }
+
+    private fun hitHandle(x: Float, y: Float): Drag {
+        val rect = cropInView() ?: return Drag.NONE
+        val radius = 36f * resources.displayMetrics.density
+        var best = Drag.NONE
+        var bestDistance = radius
+        handlePoints(rect).forEach { (drag, point) ->
+            val distance = hypot(x - point.x, y - point.y)
+            if (distance <= bestDistance) {
+                best = drag
+                bestDistance = distance
+            }
+        }
+        if (best == Drag.NONE && rect.contains(x, y)) return Drag.MOVE
+        return best
+    }
+
     private fun fullRect() = RectF(0f, 0f, bitmap.width.toFloat(), bitmap.height.toFloat())
+
+    private fun initialCrop(): RectF {
+        val full = fullRect()
+        val margin = (56f * resources.displayMetrics.density)
+            .coerceAtMost(min(full.width(), full.height()) / 6f)
+        return RectF(margin, margin, full.right - margin, full.bottom - margin)
+    }
 
     private fun same(a: RectF, b: RectF): Boolean {
         return abs(a.left - b.left) < 0.5f &&
@@ -690,5 +796,6 @@ private class Box(
     var y2: Float,
     val color: Int,
     val width: Float,
+    val oval: Boolean = false,
 ) : Op()
 private class Label(var x: Float, var y: Float, val text: String, val color: Int, var size: Float) : Op()

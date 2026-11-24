@@ -1,4 +1,4 @@
-package com.bydshot.app
+package com.supershot.app
 
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
@@ -19,7 +19,7 @@ class ScreenGrabber(
     private val projection: MediaProjection,
     private val main: Handler,
 ) {
-    private val thread = HandlerThread("bydshot-grab").apply { start() }
+    private val thread = HandlerThread("supershot-grab").apply { start() }
     private val background = Handler(thread.looper)
     private val lock = Any()
     private val request = AtomicInteger(0)
@@ -104,7 +104,7 @@ class ScreenGrabber(
             }
         }, background)
         display = projection.createVirtualDisplay(
-            "bydshot",
+            "supershot",
             width,
             height,
             dpi,

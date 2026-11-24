@@ -4,19 +4,32 @@ plugins {
 }
 
 android {
-    namespace = "com.bydshot.app"
+    namespace = "com.supershot.app"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.bydshot.app"
+        applicationId = "com.supershot.app"
         minSdk = 29
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 1
+        versionName = "1.0"
+    }
+
+    signingConfigs {
+        create("supershot") {
+            storeFile = file("keystore/supershot.jks")
+            storePassword = "supershot"
+            keyAlias = "supershot"
+            keyPassword = "supershot"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("supershot")
+        }
         release {
+            signingConfig = signingConfigs.getByName("supershot")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

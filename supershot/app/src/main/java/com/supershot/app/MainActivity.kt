@@ -1,20 +1,13 @@
-package com.bydshot.app
+package com.supershot.app
 
 import android.content.Intent
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.util.Log
-import android.util.TypedValue
-import android.view.ViewGroup
 import android.widget.Button
-import android.widget.FrameLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 
@@ -30,11 +23,6 @@ class MainActivity : AppCompatActivity() {
 
     private var captureLaunched = false
     private var waitingForOverlay = false
-    private var launchJson = ""
-    private var launchReady = false
-    private var launchGateOpen = false
-    private var launchDialog: AlertDialog? = null
-    private var launchText: TextView? = null
     private var notificationAsked: Boolean
         get() = prefs.getBoolean(KEY_NOTIFICATION, false)
         set(value) = prefs.edit().putBoolean(KEY_NOTIFICATION, value).apply()
@@ -69,24 +57,26 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (OverlayService.isRunning) {
+            finish()
+            return
+        }
         setContentView(R.layout.activity_main)
         titleView = findViewById(R.id.title)
         bodyView = findViewById(R.id.body)
         actionButton = findViewById(R.id.action)
         actionButton.setOnClickListener { onAction() }
-        bodyView.setText(R.string.tutorial_body)
-        noteLaunch(intent)
+        if (tutorialDone) advance()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        noteLaunch(intent)
+        if (OverlayService.isRunning) finish()
     }
 
     override fun onResume() {
         super.onResume()
-        if (launchDialog?.isShowing == true || !launchGateOpen) return
         if (OverlayService.isRunning) {
             finish()
             return
@@ -142,66 +132,6 @@ class MainActivity : AppCompatActivity() {
         captureLauncher.launch(manager.createScreenCaptureIntent())
     }
 
-    private fun noteLaunch(intent: Intent) {
-        launchGateOpen = false
-        launchJson = LaunchIntent.describe(intent, referrer)
-        Log.i(TAG, launchJson)
-        if (LaunchIntent.openedByXiaodi(intent)) {
-            // 确认小迪参数后，这里直接全屏截图并保存，不再走教程。
-        }
-        if (launchReady) showLaunchDialog()
-    }
-
-    private fun showLaunchDialog() {
-        val showing = launchDialog
-        if (showing?.isShowing == true) {
-            launchText?.text = launchJson
-            return
-        }
-        val pad = (24 * resources.displayMetrics.density).toInt()
-        val text = TextView(this).apply {
-            this.text = launchJson
-            setTextIsSelectable(true)
-            typeface = Typeface.MONOSPACE
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            setPadding(pad, pad / 2, pad, pad / 2)
-        }
-        launchText = text
-        val scroll = ScrollView(this).apply {
-            addView(text, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(R.string.launch_params)
-            .setView(scroll)
-            .setCancelable(true)
-            .setPositiveButton(R.string.launch_got_it) { _, _ -> continueAfterLaunch() }
-            .setOnCancelListener { continueAfterLaunch() }
-            .create()
-        dialog.setOnShowListener {
-            val max = (resources.displayMetrics.heightPixels * 0.62f).toInt()
-            scroll.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, max)
-            scroll.requestLayout()
-        }
-        launchDialog = dialog
-        dialog.show()
-    }
-
-    private fun continueAfterLaunch() {
-        if (launchGateOpen) return
-        launchGateOpen = true
-        if (OverlayService.isRunning) {
-            finish()
-            return
-        }
-        if (tutorialDone) advance()
-    }
-
-    override fun onPostResume() {
-        super.onPostResume()
-        launchReady = true
-        if (launchJson.isNotEmpty() && !launchGateOpen) showLaunchDialog()
-    }
-
     private fun showOverlayPrompt() {
         titleView.setText(R.string.app_name)
         bodyView.setText(R.string.need_overlay)
@@ -212,13 +142,6 @@ class MainActivity : AppCompatActivity() {
         titleView.setText(R.string.app_name)
         bodyView.setText(R.string.need_capture)
         actionButton.setText(R.string.go_capture)
-    }
-
-    override fun onDestroy() {
-        launchDialog?.setOnCancelListener(null)
-        launchDialog?.dismiss()
-        launchDialog = null
-        super.onDestroy()
     }
 
     private fun openOverlaySettings() {
@@ -235,8 +158,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val TAG = "BYDShot"
-        private const val PREFS = "bydshot"
+        private const val PREFS = "supershot"
         private const val KEY_TUTORIAL = "tutorial_done"
         private const val KEY_NOTIFICATION = "notification_asked"
     }

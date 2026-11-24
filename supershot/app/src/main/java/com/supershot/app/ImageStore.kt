@@ -1,4 +1,4 @@
-package com.bydshot.app
+package com.supershot.app
 
 import android.content.ContentValues
 import android.content.Context
