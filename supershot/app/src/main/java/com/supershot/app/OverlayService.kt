@@ -442,9 +442,9 @@ class OverlayService : Service() {
             setTextColor(Color.WHITE)
             textSize = 20f
         })
-        card.addView(sourceButton(R.string.source_author, "https://github.com/z-juln"))
-        card.addView(sourceButton(R.string.source_code, "https://github.com/z-juln/byd-apps"))
-        card.addView(sourceButton(R.string.source_close, null))
+        card.addView(sourceButton(R.string.source_author) { openLink("https://github.com/z-juln") })
+        card.addView(sourceButton(R.string.source_code) { openLink("https://github.com/z-juln/byd-apps") })
+        card.addView(sourceButton(R.string.source_exit) { exit() })
         val frame = FrameLayout(this).apply {
             setBackgroundColor(0x99000000.toInt())
             setOnClickListener { dismissSource() }
@@ -476,7 +476,7 @@ class OverlayService : Service() {
         }
     }
 
-    private fun sourceButton(label: Int, url: String?): Button {
+    private fun sourceButton(label: Int, onClick: () -> Unit): Button {
         return Button(this).apply {
             text = getString(label)
             isAllCaps = false
@@ -484,12 +484,10 @@ class OverlayService : Service() {
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
-                setColor(if (url == null) 0xFF2A2E37.toInt() else 0xFF3D7EFF.toInt())
+                setColor(if (label == R.string.source_exit) 0xFF2A2E37.toInt() else 0xFF3D7EFF.toInt())
             }
             stateListAnimator = null
-            setOnClickListener {
-                if (url == null) dismissSource() else openLink(url)
-            }
+            setOnClickListener { onClick() }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
