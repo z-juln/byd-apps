@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">分屏适配助手</string>
+    <string name="app_subtitle">DiLink 7.0 原生分屏元数据注入与本地重签名（无需 ADB）</string>
+    <string name="btn_help">使用说明与风险提示</string>
+    <string name="btn_about">关于</string>
+    <string name="btn_pick_apk">从本地选择 APK</string>
+    <string name="btn_refresh">刷新应用列表</string>
+    <string name="hint_search">搜索已安装应用名称或包名…</string>
+    <string name="opt_byd_meta">开启比亚迪原生分屏（DiLink 7.0 必选）</string>
+    <string name="opt_app_resizable">允许应用自由缩放（支持分屏与小窗）</string>
+    <string name="opt_act_resizable">解除页面锁定（把禁止分屏的页面改为允许）</string>
+    <string name="opt_immersive">沉浸式全屏（尽量隐藏顶部状态栏与底部栏）</string>
+    <string name="opt_default_layout" formatted="false">自定义小窗初始大小（支持百分比或 dp）</string>
+    <string name="opt_supports_pip">允许画中画小窗播放（Picture-in-Picture）</string>
+    <string name="opt_force_landscape">强制横屏显示（解除部分手机 App 的竖屏锁定）</string>
+    <string name="btn_start_patch">一键修改并安装</string>
+    <string name="btn_restore_original">恢复原版</string>
+    <string name="help_title">使用说明与异常提示</string>
+    <string name="help_content">【使用步骤】\n1. 在左侧点击已安装的第三方应用，或点击右上角「从本地选择 APK」。\n2. 保持默认勾选的元数据选项，点击「一键修改并安装」。\n3. 工具会自动备份原版 APK → 修改元数据并重签名 → 如需替换原版会自动弹出卸载确认，卸载后自动拉起安装修改版。\n4. 安装完成后即可使用车机原生分屏，重启车机后永久保留，完全不需要 ADB。\n\n【自动备份与撤回说明】\n• 首次修改某个应用时，工具会自动把原版 APK 备份到本地，并在界面显示备份位置。\n• 后续二次修改同一应用时，会自动基于原版备份重新修改（不会在修改版上重复叠加），且因使用同一把本地签名密钥，二次修改可直接覆盖安装。\n• 如果发现修改版运行异常，选中该应用点击「恢复原版」，即可一键卸载修改版并装回备份的原版 APK。\n\n【重要：哪些 App 可能出现异常或无法修改】\n1. 为什么列表里没有车机原厂自带应用？\n   车机出厂预装在系统分区的应用无法彻底卸载（卸载后只会退回出厂版本）。因为修改元数据必须重新签名，无 Root 权限下无法用新签名覆盖系统预装应用，所以列表已自动过滤掉所有系统预装应用，仅显示用户自行安装的第三方应用。\n\n2. 自校验签名的 App（高发异常）：\n   微信、支付宝、银行/支付类、部分视频/音乐/网盘 App 会在启动或登录时校验自身签名证书。重签名后可能出现闪退、无法登录、提示“签名异常/盗版”等问题。这是原 App 的安全校验机制所致，本工具无法绕过。\n\n3. 无法直接覆盖原版安装：\n   首次安装修改版时，因新包与原版签名证书不同，系统会要求先卸载原版（注意提前备份聊天记录或本地数据），再安装修改版。后续官方推送新版时也无法直接覆盖升级。\n\n4. 分屏界面显示异常：\n   部分 App 原本未适配车机分屏尺寸，强行开启分屏后可能出现按钮错位、文字重叠或部分页面被裁切，属于正常现象。\n\n5. 多包（Split APK）应用：\n   部分大型应用由多个分包组成，本工具会自动提取并备份全部关联分包，统一重签后通过系统安装会话一并安装。\n\n6. 免责声明：\n   本工具仅对用户本地 APK 进行纯文件级元数据修改与本地重签名，不联网、不修改系统分区。请仅用于个人学习与车机适配测试。</string>
+</resources>

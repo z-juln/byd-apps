@@ -27,3 +27,16 @@ https://github.com/z-juln/byd-apps/releases
 https://github.com/z-juln/77-pet-app/releases
 
 该项目 Releases 中的 Android 版本就是比亚迪车机版。
+
+## 分屏适配助手（SplitPatcher）
+
+无需 ADB、无需 Root 的比亚迪车机 APK 元数据修改与本地重签名工具：
+
+- 直接扫描已安装的第三方应用（支持单包与多包 Split APK）或从本地选择 APK
+- 增量注入比亚迪 DiLink 7.0 原生分屏元数据（`BYD_SUPPORT_SPLIT_ACTIVITY`）、允许自由缩放、沉浸式全屏、小窗默认宽高、画中画与强制横屏
+- 一键修改、重签名并安装，首次修改自动备份原版 APK，支持基于原版二次修改与一键恢复原版
+- 提供高级编辑模式（XML 语法高亮、实时校验、红色波浪线提示与生成前校验）
+
+下载 APK：
+
+https://github.com/z-juln/byd-apps/releases
