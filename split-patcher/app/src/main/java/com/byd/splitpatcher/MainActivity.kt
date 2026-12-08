@@ -70,6 +70,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnRestoreOriginal: MaterialButton
     private lateinit var tvLog: TextView
     private lateinit var svLog: ScrollView
+    private var tabApps: MaterialButton? = null
+    private var tabConfig: MaterialButton? = null
+    private var paneApps: View? = null
+    private var paneConfig: View? = null
 
     private var isAdvancedMode = false
     private var isHighlighting = false
@@ -205,6 +209,13 @@ class MainActivity : AppCompatActivity() {
         tvLog = findViewById(R.id.tvLog)
         svLog = findViewById(R.id.svLog)
 
+        tabApps = findViewById(R.id.tabApps)
+        tabConfig = findViewById(R.id.tabConfig)
+        paneApps = findViewById(R.id.paneApps)
+        paneConfig = findViewById(R.id.paneConfig)
+        tabApps?.setOnClickListener { switchPhoneTab(showConfig = false) }
+        tabConfig?.setOnClickListener { switchPhoneTab(showConfig = true) }
+
         adapter = AppListAdapter { item ->
             selectedSourceApks = item.apkFiles
             selectedPackageName = item.packageName
@@ -213,6 +224,7 @@ class MainActivity : AppCompatActivity() {
             refreshSelectedHeader()
             btnStartPatch.isEnabled = !isPatching
             setLog("已选择：${item.appName} (${item.packageName})\n点击「一键修改并安装」即可自动备份原版、修改重签并安装。")
+            switchPhoneTab(showConfig = true)
         }
 
         rvApps.layoutManager = LinearLayoutManager(this)
@@ -252,6 +264,30 @@ class MainActivity : AppCompatActivity() {
         return runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName
         }.getOrNull() ?: "1.0.0"
+    }
+
+    private fun switchPhoneTab(showConfig: Boolean) {
+        val appsView = paneApps ?: return
+        val configView = paneConfig ?: return
+        appsView.visibility = if (showConfig) View.GONE else View.VISIBLE
+        configView.visibility = if (showConfig) View.VISIBLE else View.GONE
+        tabApps?.apply {
+            backgroundTintList = getColorStateList(if (showConfig) R.color.bg_card_elevated else R.color.accent)
+            setTextColor(getColor(if (showConfig) R.color.text_secondary else R.color.text_primary))
+        }
+        tabConfig?.apply {
+            backgroundTintList = getColorStateList(if (showConfig) R.color.accent else R.color.bg_card_elevated)
+            setTextColor(getColor(if (showConfig) R.color.text_primary else R.color.text_secondary))
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (paneConfig?.visibility == View.VISIBLE && paneApps != null) {
+            switchPhoneTab(showConfig = false)
+            return
+        }
+        super.onBackPressed()
     }
 
     override fun onDestroy() {
@@ -465,6 +501,7 @@ class MainActivity : AppCompatActivity() {
             refreshSelectedHeader()
             btnStartPatch.isEnabled = !isPatching
             appendLog("已加载本地 APK：${copied.name} (包名：${pkgName ?: "未知"})")
+            switchPhoneTab(showConfig = true)
         }
     }
 

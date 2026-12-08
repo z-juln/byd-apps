@@ -40,3 +40,7 @@ https://github.com/z-juln/77-pet-app/releases
 下载 APK：
 
 https://github.com/z-juln/byd-apps/releases
+
+## 贡献与发布
+
+开发规范与每次发布流程（版本号、打 Tag、GitHub Release）请见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
