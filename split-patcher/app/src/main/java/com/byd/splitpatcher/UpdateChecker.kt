@@ -65,7 +65,7 @@ object UpdateChecker {
                         val asset = assets.getJSONObject(j)
                         val assetName = asset.optString("name", "")
                         if (assetName.endsWith(".apk", ignoreCase = true)) {
-                            apkUrl = asset.optString("browser_download_url", null)
+                            apkUrl = asset.optString("browser_download_url", "").ifBlank { null }
                             break
                         }
                     }

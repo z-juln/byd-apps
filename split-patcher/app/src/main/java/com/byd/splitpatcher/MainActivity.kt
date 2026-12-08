@@ -245,6 +245,13 @@ class MainActivity : AppCompatActivity() {
         )
 
         loadInstalledApps()
+        checkForUpdates(getCurrentVersionName(), silent = true)
+    }
+
+    private fun getCurrentVersionName(): String {
+        return runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull() ?: "1.0.0"
     }
 
     override fun onDestroy() {
@@ -344,11 +351,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun checkForUpdates(currentVersion: String) {
-        appendLog("正在检查更新（当前 v$currentVersion）…")
+    private fun checkForUpdates(currentVersion: String, silent: Boolean = false) {
+        if (!silent) {
+            appendLog("正在检查更新（当前 v$currentVersion）…")
+        }
         uiScope.launch {
             val result = withContext(Dispatchers.IO) {
                 UpdateChecker.check(currentVersion)
+            }
+            if (silent && !result.hasUpdate) {
+                return@launch
             }
             appendLog(result.message)
 
@@ -356,7 +368,7 @@ class MainActivity : AppCompatActivity() {
                 .setTitle(if (result.hasUpdate) "发现新版本" else "检查更新")
                 .setMessage(
                     if (!result.releaseNotes.isNullOrBlank()) {
-                        "${result.message}\n\n更新内容：\n${result.releaseNotes}"
+                        "${result.message}\n\n更新说明：\n${result.releaseNotes}"
                     } else {
                         result.message
                     },
