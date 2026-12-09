@@ -17,6 +17,7 @@ public final class WorkspaceOverlayState {
     public static final String ACTION_LAUNCH_SECOND_APP = "com.byd.virtualcontainer.ACTION_LAUNCH_SECOND_APP";
     public static final String ACTION_CLOSE_GUEST = "com.byd.virtualcontainer.ACTION_CLOSE_GUEST";
     public static final String ACTION_DRAG_PREVIEW = "com.byd.virtualcontainer.ACTION_DRAG_PREVIEW";
+    public static final String ACTION_GUEST_ACTIVITY_READY = "com.byd.virtualcontainer.ACTION_GUEST_ACTIVITY_READY";
 
     public static final String EXTRA_COMMAND = "command";
     public static final String EXTRA_PACKAGE = "package";
@@ -25,9 +26,11 @@ public final class WorkspaceOverlayState {
     public static final String EXTRA_LAUNCH_INTENT = "launch_intent";
     public static final String EXTRA_PREVIEW_ACTIVE = "preview_active";
     public static final String EXTRA_PREVIEW_LABEL = "preview_label";
+    public static final String EXTRA_ACTIVITY_TOKEN = "activity_token";
 
     public static final String CMD_SET_LAYOUT = "set_layout";
     public static final String CMD_SWAP_SIDE = "swap_side";
+    public static final String CMD_DISMISS_GUEST = "dismiss_guest";
     public static final String CMD_GUEST_CLOSED = "guest_closed";
 
     public static final String RATIO_FULL = "1_1";

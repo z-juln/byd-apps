@@ -18,6 +18,7 @@ import android.text.Spanned
 import android.text.TextUtils
 import android.text.method.LinkMovementMethod
 import android.text.style.ClickableSpan
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -38,6 +39,7 @@ import com.byd.virtualcontainer.model.AppWindowMemory
 import com.byd.virtualcontainer.model.ContainerSizeProfile
 import com.byd.virtualcontainer.model.SplitSide
 import com.byd.virtualcontainer.model.VirtualPackageRecord
+import com.byd.virtualcontainer.model.WorkspaceMode
 import com.byd.virtualcontainer.model.WorkspaceRatio
 import com.byd.virtualcontainer.runtime.DualPaneTaskFragmentManager
 import com.byd.virtualcontainer.runtime.RuntimeState
@@ -46,7 +48,7 @@ import com.byd.virtualcontainer.storage.AppWindowMemoryStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.niunaijun.blackbox.core.env.DragSkeletonOverlayView
+import top.niunaijun.blackbox.core.env.TaskDropPreviewController
 import top.niunaijun.blackbox.core.env.WorkspaceOverlayState
 
 class MainActivity : AppCompatActivity() {
@@ -54,7 +56,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gridApps: GridLayout
     private lateinit var memoryStore: AppWindowMemoryStore
     private lateinit var dualPaneManager: DualPaneTaskFragmentManager
-    private lateinit var skeletonOverlay: DragSkeletonOverlayView
+    private lateinit var taskDropPreview: TaskDropPreviewController
     private var pickerHalfHandle: FrameLayout? = null
 
     private data class PendingImport(
@@ -70,36 +72,94 @@ class MainActivity : AppCompatActivity() {
     private val pendingImports = mutableListOf<PendingImport>()
     private var nextImportId: Long = 1L
 
+    /**
+     * 启动防连点锁：只拦点击，不整表重建。
+     * 锁很短（约 1.2s）——够挡住连点，又不至于等 guest ready 四五秒才可再点。
+     */
+    private var launchInFlightPkg: String? = null
+    private val clearLaunchLockRunnable = Runnable { clearLaunchLock() }
+
+    private fun currentMode(): WorkspaceMode = when {
+        primaryAppPkg == null -> WorkspaceMode.Empty
+        primaryAppRatio.isFullScreen -> WorkspaceMode.SingleFull
+        secondaryAppPkg != null -> WorkspaceMode.DualSplit
+        else -> WorkspaceMode.SingleSplit
+    }
+
+    private fun isLaunchLocked(): Boolean = launchInFlightPkg != null
+
+    private fun beginLaunchLock(packageName: String) {
+        launchInFlightPkg = packageName
+        gridApps.removeCallbacks(clearLaunchLockRunnable)
+        gridApps.postDelayed(clearLaunchLockRunnable, 1_200L)
+        applyLaunchLockToGrid()
+    }
+
+    private fun clearLaunchLock() {
+        if (launchInFlightPkg == null) return
+        launchInFlightPkg = null
+        gridApps.removeCallbacks(clearLaunchLockRunnable)
+        applyLaunchLockToGrid()
+    }
+
+    /** 原地改 enabled/alpha，避免 renderGrid 重排造成卡顿。 */
+    private fun applyLaunchLockToGrid() {
+        val locked = isLaunchLocked()
+        for (i in 0 until gridApps.childCount) {
+            val child = gridApps.getChildAt(i) ?: continue
+            if (child !is ViewGroup) continue
+            // 跳过「添加应用」以外的加载中卡片也可点亮/置灰
+            child.isEnabled = !locked
+            child.isClickable = !locked
+            child.alpha = if (locked) 0.45f else 1f
+        }
+    }
+
     private val workspaceControlReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent == null) return
-            if (WorkspaceOverlayState.ACTION_DRAG_PREVIEW == intent.action) {
-                val active = intent.getBooleanExtra(WorkspaceOverlayState.EXTRA_PREVIEW_ACTIVE, false)
-                if (active) {
-                    val ratioId = intent.getStringExtra(WorkspaceOverlayState.EXTRA_RATIO_ID)
-                    val sideId = intent.getStringExtra(WorkspaceOverlayState.EXTRA_SIDE_ID)
-                    val label = intent.getStringExtra(WorkspaceOverlayState.EXTRA_PREVIEW_LABEL)
-                    skeletonOverlay.showPreview(ratioId, sideId, label)
-                } else {
-                    skeletonOverlay.hidePreview()
+            when (intent.action) {
+                WorkspaceOverlayState.ACTION_GUEST_ACTIVITY_READY -> {
+                    val pkg = intent.getStringExtra(WorkspaceOverlayState.EXTRA_PACKAGE).orEmpty()
+                    val token = intent.extras?.getBinder(WorkspaceOverlayState.EXTRA_ACTIVITY_TOKEN)
+                    if (token != null) {
+                        dualPaneManager.onGuestActivityReady(token, pkg)
+                    }
+                    return
                 }
-                return
+                WorkspaceOverlayState.ACTION_DRAG_PREVIEW -> {
+                    val active = intent.getBooleanExtra(WorkspaceOverlayState.EXTRA_PREVIEW_ACTIVE, false)
+                    if (active) {
+                        taskDropPreview.show(
+                            intent.getStringExtra(WorkspaceOverlayState.EXTRA_RATIO_ID),
+                            intent.getStringExtra(WorkspaceOverlayState.EXTRA_SIDE_ID),
+                            intent.getStringExtra(WorkspaceOverlayState.EXTRA_PREVIEW_LABEL),
+                        )
+                    } else {
+                        taskDropPreview.hide()
+                    }
+                    return
+                }
             }
             val command = intent.getStringExtra(WorkspaceOverlayState.EXTRA_COMMAND) ?: return
             val pkg = intent.getStringExtra(WorkspaceOverlayState.EXTRA_PACKAGE) ?: ""
             when (command) {
                 WorkspaceOverlayState.CMD_SET_LAYOUT -> {
-                    skeletonOverlay.hidePreview()
+                    taskDropPreview.hide()
                     val ratioId = intent.getStringExtra(WorkspaceOverlayState.EXTRA_RATIO_ID)
                     val sideId = intent.getStringExtra(WorkspaceOverlayState.EXTRA_SIDE_ID)
                     handleGuestResize(pkg, WorkspaceRatio.fromId(ratioId), sideId?.let { SplitSide.fromId(it) })
                 }
                 WorkspaceOverlayState.CMD_SWAP_SIDE -> {
-                    skeletonOverlay.hidePreview()
+                    taskDropPreview.hide()
                     handleGuestSwapSide()
                 }
+                WorkspaceOverlayState.CMD_DISMISS_GUEST -> {
+                    taskDropPreview.hide()
+                    handleDismissGuest(pkg)
+                }
                 WorkspaceOverlayState.CMD_GUEST_CLOSED -> {
-                    skeletonOverlay.hidePreview()
+                    taskDropPreview.hide()
                     handleGuestClosed(pkg)
                 }
             }
@@ -164,15 +224,8 @@ class MainActivity : AppCompatActivity() {
         app = application as VirtualContainerApplication
         gridApps = findViewById(R.id.gridApps)
         memoryStore = AppWindowMemoryStore(this)
-        skeletonOverlay = DragSkeletonOverlayView(this).apply { elevation = 120f }
+        taskDropPreview = TaskDropPreviewController(this)
         val contentRoot = findViewById<ViewGroup>(android.R.id.content)
-        contentRoot.addView(
-            skeletonOverlay,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
-        )
         pickerHalfHandle = createPickerHalfHandle().also { handle ->
             handle.visibility = View.GONE
             contentRoot.addView(handle)
@@ -182,10 +235,29 @@ class MainActivity : AppCompatActivity() {
         dualPaneManager.register()
 
         registerWorkspaceControlReceiver()
+        ensureOverlayPermissionForPreview()
         findViewById<View>(R.id.btnAbout).setOnClickListener { showAboutDialog() }
         gridApps.post { renderGrid() }
         ensureVirtualPackagesInstalled()
         checkForUpdates(getCurrentVersionName(), silent = true)
+    }
+
+    /** 落位预览要盖住所有分屏 TF，必须用 SYSTEM overlay。 */
+    private fun ensureOverlayPermissionForPreview() {
+        if (TaskDropPreviewController.canUseSystemOverlay(this)) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        // 只提示一次，避免每次冷启动都跳设置页。
+        val prefs = getSharedPreferences("split_assistant_ui", MODE_PRIVATE)
+        if (prefs.getBoolean("overlay_prompted", false)) return
+        prefs.edit().putBoolean("overlay_prompted", true).apply()
+        runCatching {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
     }
 
     private fun ensureVirtualPackagesInstalled() {
@@ -210,6 +282,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(workspaceControlReceiver) }
+        taskDropPreview.detach()
         dualPaneManager.unregister()
         super.onDestroy()
     }
@@ -217,6 +290,7 @@ class MainActivity : AppCompatActivity() {
     private fun registerWorkspaceControlReceiver() {
         val filter = IntentFilter().apply {
             addAction(WorkspaceOverlayState.ACTION_WORKSPACE_CONTROL)
+            addAction(WorkspaceOverlayState.ACTION_GUEST_ACTIVITY_READY)
             addAction(WorkspaceOverlayState.ACTION_DRAG_PREVIEW)
         }
         if (Build.VERSION.SDK_INT >= 33) {
@@ -413,15 +487,27 @@ class MainActivity : AppCompatActivity() {
         card.addView(label, labelLp)
 
         if (!isRunningPrimary) {
+            val locked = isLaunchLocked()
+            card.isEnabled = !locked
+            card.alpha = if (locked) 0.45f else 1f
             card.setOnClickListener {
-                val inPicker = primaryAppPkg != null && secondaryAppPkg == null && !primaryAppRatio.isFullScreen
-                if (inPicker) {
-                    launchSecondApp(record)
-                } else {
-                    launchFirstApp(record)
+                if (isLaunchLocked()) return@setOnClickListener
+                // DualSplit / SingleFull 时点格子不能再走 launchFirst，否则会拆掉进行中的双开并打爆 WM。
+                when (currentMode()) {
+                    WorkspaceMode.Empty -> launchFirstApp(record)
+                    WorkspaceMode.SingleSplit -> launchSecondApp(record)
+                    WorkspaceMode.DualSplit -> {
+                        // 正常双开时 picker 被盖住；若异常露出，只允许换第二应用，禁止 launchFirst。
+                        if (record.packageName != primaryAppPkg && record.packageName != secondaryAppPkg) {
+                            secondaryAppPkg?.let { closeGuestApp(it) }
+                            enterDualSplit(record)
+                        }
+                    }
+                    WorkspaceMode.SingleFull -> Unit
                 }
             }
             card.setOnLongClickListener {
+                if (isLaunchLocked()) return@setOnLongClickListener true
                 confirmRemove(record)
                 true
             }
@@ -517,6 +603,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchFirstApp(record: VirtualPackageRecord) {
+        enterSingleSplit(record)
+    }
+
+    private fun launchSecondApp(record: VirtualPackageRecord) {
+        if (primaryAppPkg == null) {
+            enterSingleSplit(record)
+            return
+        }
+        enterDualSplit(record)
+    }
+
+    /** Empty → SingleSplit. Launch first; never updateLayout before guest start. */
+    private fun enterSingleSplit(record: VirtualPackageRecord) {
+        if (isLaunchLocked()) return
+        beginLaunchLock(record.packageName)
+
+        // 若仍挂着第二 guest 的状态，先清掉，避免 launchFirst 与双开事务互相踩踏。
+        secondaryAppPkg?.let { closeGuestApp(it) }
+
         val memory = memoryStore.get(record.packageName)
         memoryStore.save(record.packageName, memory)
 
@@ -524,41 +629,117 @@ class MainActivity : AppCompatActivity() {
         secondaryAppPkg = null
         primaryAppSide = memory.side
         primaryAppRatio = memory.ratio
+        dualPaneManager.allowGuestInOtherPane = false
 
-        syncWorkspaceAndApplySplit()
+        persistOverlayStateOnly()
 
         if (dualPaneManager.isSupported()) {
             app.runtime.prepareEmbeddedLaunchIntent(record)
                 .onSuccess { shadowIntent ->
                     val ok = dualPaneManager.launchFirstApp(shadowIntent, primaryAppSide, primaryAppRatio)
                     if (!ok) {
-                        startActivity(shadowIntent)
+                        primaryAppPkg = null
+                        clearLaunchLock()
+                        showLaunchError(IllegalStateException("分屏容器启动失败，请重试"))
                     }
                     renderGrid()
                 }
-                .onFailure(::showLaunchError)
+                .onFailure {
+                    primaryAppPkg = null
+                    clearLaunchLock()
+                    showLaunchError(it)
+                }
         } else {
+            syncWorkspaceAndApplySplit()
             app.runtime.launch(record, ContainerSizeProfile.phone(), splitEmbedded = false)
-                .onSuccess { renderGrid() }
-                .onFailure(::showLaunchError)
+                .onSuccess {
+                    clearLaunchLock()
+                    renderGrid()
+                }
+                .onFailure {
+                    clearLaunchLock()
+                    showLaunchError(it)
+                }
         }
     }
 
-    private fun launchSecondApp(record: VirtualPackageRecord) {
-        val firstPkg = primaryAppPkg ?: run {
-            launchFirstApp(record)
-            return
-        }
+    /** SingleSplit → DualSplit. Persist only; adjacent is set after second guest lands. */
+    private fun enterDualSplit(record: VirtualPackageRecord) {
+        if (isLaunchLocked()) return
+        val firstPkg = primaryAppPkg ?: return
         if (record.packageName == firstPkg) return
+
+        beginLaunchLock(record.packageName)
 
         secondaryAppPkg = record.packageName
         val secondSide = primaryAppSide.opposite()
         val secondRatio = primaryAppRatio.complement()
         memoryStore.save(record.packageName, AppWindowMemory(side = secondSide, ratio = secondRatio))
+        dualPaneManager.allowGuestInOtherPane = true
 
-        // Persist overlay state only — do NOT call updateLayout/setAdjacent yet.
-        // Setting adjacent before startActivityInTaskFragment causes AOSP to redirect
-        // the second app into the primary TaskFragment.
+        persistOverlayStateOnly()
+
+        app.runtime.prepareEmbeddedLaunchIntent(record)
+            .onSuccess { shadowIntent ->
+                val ok = dualPaneManager.launchSecondApp(shadowIntent, primaryAppSide, primaryAppRatio)
+                if (!ok) {
+                    startActivity(shadowIntent)
+                    clearLaunchLock()
+                }
+                renderGrid()
+            }
+            .onFailure {
+                secondaryAppPkg = null
+                dualPaneManager.allowGuestInOtherPane = false
+                clearLaunchLock()
+                showLaunchError(it)
+            }
+    }
+
+    /** DualSplit → SingleFull. Finish squeezed side only; never delete survivor TF. */
+    private fun toFullScreen(keepSide: SplitSide) {
+        val primary = primaryAppPkg ?: return
+        val secondary = secondaryAppPkg ?: return
+        val keepSecondary = keepSide == primaryAppSide.opposite()
+        if (keepSecondary) {
+            primaryAppPkg = secondary
+            secondaryAppPkg = null
+            primaryAppSide = keepSide
+            primaryAppRatio = WorkspaceRatio.FULL
+            memoryStore.save(secondary, AppWindowMemory(side = primaryAppSide, ratio = WorkspaceRatio.FULL))
+            dualPaneManager.allowGuestInOtherPane = false
+            dualPaneManager.promoteOtherPaneToFullScreen()
+            closeGuestApp(primary)
+        } else {
+            secondaryAppPkg = null
+            primaryAppRatio = WorkspaceRatio.FULL
+            memoryStore.save(primary, AppWindowMemory(side = primaryAppSide, ratio = WorkspaceRatio.FULL))
+            dualPaneManager.allowGuestInOtherPane = false
+            closeGuestApp(secondary)
+        }
+        syncWorkspaceAndApplySplit()
+        renderGrid()
+    }
+
+    /** SingleFull → SingleSplit with picker; never relaunch. */
+    private fun toSplitFromFull(newRatio: WorkspaceRatio, requestedSide: SplitSide?) {
+        if (requestedSide != null) {
+            primaryAppSide = requestedSide
+        }
+        primaryAppRatio = newRatio
+        secondaryAppPkg = null
+        dualPaneManager.allowGuestInOtherPane = false
+        primaryAppPkg?.let { pkg ->
+            memoryStore.save(pkg, AppWindowMemory(side = primaryAppSide, ratio = primaryAppRatio))
+        }
+        dualPaneManager.restoreSplitShowingPicker(primaryAppSide, primaryAppRatio)
+        // Re-apply bounds via updateLayout — restore alone can no-op when wcToken is stale
+        // after a fullscreen stretch of both panes.
+        syncWorkspaceAndApplySplit()
+        renderGrid()
+    }
+
+    private fun persistOverlayStateOnly() {
         WorkspaceOverlayState.save(
             this,
             primaryAppRatio.id,
@@ -566,16 +747,6 @@ class MainActivity : AppCompatActivity() {
             primaryAppSide.id,
             secondaryAppPkg.orEmpty(),
         )
-
-        app.runtime.prepareEmbeddedLaunchIntent(record)
-            .onSuccess { shadowIntent ->
-                val ok = dualPaneManager.launchSecondApp(shadowIntent, primaryAppSide, primaryAppRatio)
-                if (!ok) {
-                    startActivity(shadowIntent)
-                }
-                renderGrid()
-            }
-            .onFailure(::showLaunchError)
     }
 
     private fun closeGuestApp(packageName: String) {
@@ -590,30 +761,17 @@ class MainActivity : AppCompatActivity() {
         val primary = primaryAppPkg ?: packageName
         val secondary = secondaryAppPkg
 
-        // 双 App 同屏时拖拽到左/右边缘 -> 保留一侧全屏并关闭另一侧 App
+        // DualSplit → SingleFull: decide solely by requestedSide.
         if (newRatio.isFullScreen && secondary != null) {
-            val keepSecondary = requestedSide == primaryAppSide.opposite() || packageName == secondary
-            if (keepSecondary) {
-                closeGuestApp(primary)
-                primaryAppPkg = secondary
-                secondaryAppPkg = null
-                primaryAppSide = requestedSide ?: primaryAppSide.opposite()
-                primaryAppRatio = WorkspaceRatio.FULL
-                memoryStore.save(secondary, AppWindowMemory(side = primaryAppSide, ratio = WorkspaceRatio.FULL))
-                dualPaneManager.promoteOtherPaneToFullScreen()
-            } else {
-                closeGuestApp(secondary)
-                secondaryAppPkg = null
-                primaryAppRatio = WorkspaceRatio.FULL
-                memoryStore.save(primary, AppWindowMemory(side = primaryAppSide, ratio = WorkspaceRatio.FULL))
-            }
-            syncWorkspaceAndApplySplit()
-            renderGrid()
+            val keepSide = requestedSide ?: primaryAppSide
+            toFullScreen(keepSide)
             return
         }
 
-        if (requestedSide != null && primaryAppRatio.isFullScreen && !newRatio.isFullScreen) {
-            primaryAppSide = if (packageName == secondary) requestedSide.opposite() else requestedSide
+        val leavingFullScreen = primaryAppRatio.isFullScreen && !newRatio.isFullScreen
+        if (leavingFullScreen) {
+            toSplitFromFull(newRatio, requestedSide)
+            return
         }
 
         if (packageName == secondary && secondary != null) {
@@ -633,23 +791,20 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        if (!primaryAppRatio.isFullScreen && !dualPaneManager.hasPrimaryFragment()) {
-            val activePkg = primaryAppPkg
-            val record = activePkg?.let { pkg -> app.packageStore.getAll().firstOrNull { it.packageName == pkg } }
-            if (record != null) {
-                app.runtime.prepareEmbeddedLaunchIntent(record)
-                    .onSuccess { shadowIntent ->
-                        dualPaneManager.launchFirstApp(shadowIntent, primaryAppSide, primaryAppRatio)
-                    }
-            }
-        }
-
         syncWorkspaceAndApplySplit()
         renderGrid()
     }
 
+    /** Top-handle drag-down: close this guest; that side becomes the add-app picker (ratio kept). */
+    private fun handleDismissGuest(packageName: String) {
+        if (packageName.isBlank()) return
+        if (packageName != primaryAppPkg && packageName != secondaryAppPkg) return
+        closeGuestApp(packageName)
+        // Mode transition applied in handleGuestClosed after the guest finishes.
+    }
+
     private fun handleGuestSwapSide() {
-        if (primaryAppRatio.isFullScreen) return
+        if (currentMode() == WorkspaceMode.SingleFull || currentMode() == WorkspaceMode.Empty) return
         primaryAppSide = primaryAppSide.opposite()
 
         primaryAppPkg?.let { primary ->
@@ -666,34 +821,43 @@ class MainActivity : AppCompatActivity() {
         renderGrid()
     }
 
+    /**
+     * Guest finished → DualSplit→SingleSplit (ratio kept) or SingleSplit/SingleFull→Empty.
+     * Keep survivor TF; never delete a pane that may still hold a guest.
+     */
     private fun handleGuestClosed(packageName: String) {
         when {
             packageName == secondaryAppPkg -> {
                 secondaryAppPkg = null
+                dualPaneManager.allowGuestInOtherPane = false
+                syncWorkspaceAndApplySplit()
             }
             packageName == primaryAppPkg -> {
                 if (secondaryAppPkg != null) {
+                    val keptRatio = primaryAppRatio.complement()
+                    val keptSide = primaryAppSide.opposite()
                     primaryAppPkg = secondaryAppPkg
                     secondaryAppPkg = null
-                    primaryAppSide = primaryAppSide.opposite()
-                    primaryAppRatio = primaryAppRatio.complement()
+                    primaryAppSide = keptSide
+                    primaryAppRatio = keptRatio
+                    dualPaneManager.allowGuestInOtherPane = false
+                    dualPaneManager.restoreSplitShowingPicker(primaryAppSide, primaryAppRatio)
+                    syncWorkspaceAndApplySplit()
                 } else {
                     primaryAppPkg = null
+                    dualPaneManager.allowGuestInOtherPane = false
+                    syncWorkspaceAndApplySplit()
                 }
             }
+            else -> return // Stale close after primary reassignment (fullscreen promote).
         }
-        syncWorkspaceAndApplySplit()
         renderGrid()
     }
 
+    /** Write overlay state + updateLayout only — no implicit launch/repair policy. */
     private fun syncWorkspaceAndApplySplit() {
-        WorkspaceOverlayState.save(
-            this,
-            primaryAppRatio.id,
-            primaryAppPkg.orEmpty(),
-            primaryAppSide.id,
-            secondaryAppPkg.orEmpty(),
-        )
+        persistOverlayStateOnly()
+        dualPaneManager.allowGuestInOtherPane = currentMode() == WorkspaceMode.DualSplit
         dualPaneManager.updateLayout(
             side = primaryAppSide,
             ratio = primaryAppRatio,

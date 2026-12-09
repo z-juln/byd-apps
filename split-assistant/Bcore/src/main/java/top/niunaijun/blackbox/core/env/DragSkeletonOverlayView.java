@@ -10,21 +10,23 @@ import android.util.DisplayMetrics;
 import android.view.View;
 
 /**
- * Full-screen coordinate-aligned skeleton preview overlay shown while dragging resize
- * or position handles so users can see the exact drop bounds and position in real time.
+ * Drop-target preview (落位预览).
+ *
+ * When [drawInScreenCoordinates] is true (task-level host overlay), the card uses
+ * absolute screen X ranges so a 1/3→2/3 expand is fully visible.
+ * When false (legacy in-pane), drawing is clipped to this view's bounds.
  */
 public final class DragSkeletonOverlayView extends View {
-    private final Paint scrimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint skeletonBlockPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint badgeBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint badgeTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF cardRect = new RectF();
-    private final RectF tempRect = new RectF();
     private final int[] locationOnScreen = new int[2];
 
     private boolean active = false;
+    private boolean drawInScreenCoordinates = false;
+    /** When true (system overlay), keep card flush to target range — no side inset gap. */
+    private boolean flushToTargetRange = false;
     private String previewRatioId = WorkspaceOverlayState.RATIO_ONE_THIRD;
     private String previewSideId = WorkspaceOverlayState.SIDE_LEFT;
     private String previewLabel = "";
@@ -37,10 +39,7 @@ public final class DragSkeletonOverlayView extends View {
 
         float density = context.getResources().getDisplayMetrics().density;
 
-        scrimPaint.setColor(Color.parseColor("#55020617"));
-        scrimPaint.setStyle(Paint.Style.FILL);
-
-        fillPaint.setColor(Color.parseColor("#CC1E293B"));
+        fillPaint.setColor(Color.parseColor("#FF1E293B"));
         fillPaint.setStyle(Paint.Style.FILL);
 
         borderPaint.setColor(Color.parseColor("#FF3B82F6"));
@@ -51,6 +50,14 @@ public final class DragSkeletonOverlayView extends View {
         badgeTextPaint.setTextSize(20f * density);
         badgeTextPaint.setFakeBoldText(true);
         badgeTextPaint.setTextAlign(Paint.Align.CENTER);
+    }
+
+    public void setDrawInScreenCoordinates(boolean enabled) {
+        this.drawInScreenCoordinates = enabled;
+    }
+
+    public void setFlushToTargetRange(boolean enabled) {
+        this.flushToTargetRange = enabled;
     }
 
     public void showPreview(String ratioId, String sideId, String label) {
@@ -89,19 +96,28 @@ public final class DragSkeletonOverlayView extends View {
         int[] range = WorkspaceOverlayState.computePreviewRangePx(previewRatioId, previewSideId, screenWidth);
 
         float density = getResources().getDisplayMetrics().density;
-        float inset = 10f * density;
-        float radius = 16f * density;
+        // Overlay: tiny edge inset so the full left border stays visible next to the seam.
+        float edgeInset = flushToTargetRange ? (2f * density) : (10f * density);
+        float vertInset = flushToTargetRange ? (6f * density) : (10f * density);
+        float radius = flushToTargetRange ? (12f * density) : (16f * density);
 
-        // Subtle scrim across the entire screen
-        canvas.drawRect(0f, 0f, getWidth(), getHeight(), scrimPaint);
+        float localLeft;
+        float localRight;
+        localLeft = range[0] - windowLeft + edgeInset;
+        localRight = range[1] - windowLeft - edgeInset;
+        if (!drawInScreenCoordinates) {
+            localLeft = Math.max(edgeInset, localLeft);
+            localRight = Math.min(getWidth() - edgeInset, localRight);
+            if (localRight - localLeft < 24f * density) {
+                localLeft = edgeInset;
+                localRight = getWidth() - edgeInset;
+            }
+        }
 
-        // Convert global screen X range into this window's local coordinates
-        float localLeft = range[0] - windowLeft + inset;
-        float localRight = range[1] - windowLeft - inset;
-        float localTop = inset;
-        float localBottom = getHeight() - inset;
+        float localTop = vertInset;
+        float localBottom = getHeight() - vertInset;
 
-        if (localRight <= 0f || localLeft >= getWidth()) {
+        if (localRight <= 0 || localLeft >= getWidth() || localRight <= localLeft) {
             return;
         }
 

@@ -6,7 +6,9 @@ import android.graphics.Rect
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
+import android.view.View
 import android.window.TaskFragmentCreationParams
 import android.window.TaskFragmentInfo
 import android.window.TaskFragmentOrganizer
@@ -45,10 +47,17 @@ class DualPaneTaskFragmentManager(
     private var otherPaneFragmentToken: IBinder? = null
     private val fragmentWcTokens = ConcurrentHashMap<IBinder, WindowContainerToken>()
     private val fragmentActivityCounts = ConcurrentHashMap<IBinder, Int>()
+    private val fragmentActivities = ConcurrentHashMap<IBinder, List<IBinder>>()
+    @Volatile private var lastOtherGuestActivityToken: IBinder? = null
     @Volatile private var pendingSecondaryPlacement = false
+    @Volatile private var pendingFirstPlacement = false
     @Volatile private var pendingRestoreAdjacent = false
+    /** True only while a second guest is allowed to live in the picker pane. */
+    @Volatile var allowGuestInOtherPane: Boolean = false
     private var pendingSide: SplitSide = SplitSide.LEFT
     private var pendingRatio: WorkspaceRatio = WorkspaceRatio.HALF
+    @Volatile private var lastPrimaryGuestActivityToken: IBinder? = null
+    @Volatile private var lastFragmentCreateUptimeMs: Long = 0L
 
     fun isSupported(): Boolean = Build.VERSION.SDK_INT >= 32
 
@@ -68,11 +77,41 @@ class DualPaneTaskFragmentManager(
                             val wcToken = info.token
                             if (fToken != null && wcToken != null) {
                                 fragmentWcTokens[fToken] = wcToken
+                            } else if (fToken != null && wcToken == null) {
+                                // Organizer reported fragment without container token — treat as gone.
+                                fragmentWcTokens.remove(fToken)
+                                fragmentActivities.remove(fToken)
+                                fragmentActivityCounts.remove(fToken)
+                                if (fToken == primaryAppFragmentToken) primaryAppFragmentToken = null
+                                if (fToken == otherPaneFragmentToken) otherPaneFragmentToken = null
+                                Log.w(TAG, "TF lost wcToken, cleared token=$fToken")
+                                return@forEach
                             }
                             if (fToken != null) {
                                 val activities = runCatching { info.getActivities() }.getOrNull().orEmpty()
-                                Log.i(TAG, "TF change token=$fToken activities=${activities.size} pendingSecondary=$pendingSecondaryPlacement")
+                                Log.i(
+                                    TAG,
+                                    "TF change token=$fToken activities=${activities.size} " +
+                                        "pendingFirst=$pendingFirstPlacement pendingSecondary=$pendingSecondaryPlacement",
+                                )
                                 fragmentActivityCounts[fToken] = activities.size
+                                fragmentActivities[fToken] = activities
+                                val owner = getHostActivityToken()
+                                val guests = activities.filter { owner == null || it != owner }
+                                if (fToken == otherPaneFragmentToken) {
+                                    if (guests.isNotEmpty()) {
+                                        lastOtherGuestActivityToken = guests.last()
+                                    } else if (activities.isEmpty()) {
+                                        lastOtherGuestActivityToken = null
+                                    }
+                                }
+                                if (fToken == primaryAppFragmentToken) {
+                                    if (guests.isNotEmpty()) {
+                                        lastPrimaryGuestActivityToken = guests.last()
+                                    } else if (activities.isEmpty()) {
+                                        lastPrimaryGuestActivityToken = null
+                                    }
+                                }
                                 if (pendingSecondaryPlacement && fToken == primaryAppFragmentToken && activities.size >= 2) {
                                     val otherToken = otherPaneFragmentToken
                                     val topActivity = activities.lastOrNull()
@@ -86,17 +125,25 @@ class DualPaneTaskFragmentManager(
                                 } else if (pendingSecondaryPlacement && fToken == otherPaneFragmentToken && activities.size >= 1) {
                                     // other pane gained an activity (second app). MainActivity was already there;
                                     // after ProxyActivity finishes, guest stays here.
-                                    val before = fragmentActivityCounts[fToken] ?: 0
-                                    if (activities.size >= before || activities.isNotEmpty()) {
-                                        pendingSecondaryPlacement = false
-                                        pendingRestoreAdjacent = true
-                                    }
+                                    pendingSecondaryPlacement = false
+                                    pendingRestoreAdjacent = true
                                 }
                             }
                         }
                     }.onFailure {
                         Log.w(TAG, "onTransactionReady parse failed", it)
                     }
+
+                    // Single-app mode: only reparent when we have a real guest token
+                    // (ACTION_GUEST_ACTIVITY_READY). Do not guess from empty getActivities().
+                    if (!allowGuestInOtherPane &&
+                        lastPrimaryGuestActivityToken != null &&
+                        repairMisplacedFirstGuest(followUp)
+                    ) {
+                        needFollowUp = true
+                        pendingFirstPlacement = false
+                    }
+
                     if (pendingRestoreAdjacent) {
                         val primaryToken = primaryAppFragmentToken
                         val otherToken = otherPaneFragmentToken
@@ -158,7 +205,10 @@ class DualPaneTaskFragmentManager(
         val taskBounds = getTaskBounds()
 
         return runCatching {
-            val wct = WindowContainerTransaction()
+            pendingSide = side
+            pendingRatio = ratio
+            pendingFirstPlacement = true
+            pendingSecondaryPlacement = false
 
             val needCreateOther = otherPaneFragmentToken == null
             val needCreatePrimary = primaryAppFragmentToken == null
@@ -166,32 +216,265 @@ class DualPaneTaskFragmentManager(
             val primaryToken = primaryAppFragmentToken ?: Binder().also { primaryAppFragmentToken = it }
 
             val (primaryRect, otherRect) = computeBounds(taskBounds, side, ratio)
-            val mode = if (ratio.isFullScreen) WINDOWING_MODE_FULLSCREEN else WINDOWING_MODE_MULTI_WINDOW
+            // Always MULTI_WINDOW — FULLSCREEN TF mode leaves the host window without a
+            // surface after later shrinking bounds back to split (blank picker pane).
+            val mode = WINDOWING_MODE_MULTI_WINDOW
 
+            // Phase 1: create/resize panes + park host in the picker pane. Never combine
+            // with startActivity — BlackBox proxies often land in the caller's TF otherwise.
+            // Never reparent MainActivity if it is already in the other pane — WM throws
+            // "already child" and SystemUI transition pipeline crashes.
+            val ownerAlreadyInOther = fragmentActivities[otherToken].orEmpty().contains(ownerToken)
+            val setupWct = WindowContainerTransaction()
             if (needCreateOther) {
-                wct.createTaskFragment(buildCreationParams(org, otherToken, ownerToken, otherRect, mode))
-                wct.reparentActivityToTaskFragment(otherToken, ownerToken)
+                setupWct.createTaskFragment(buildCreationParams(org, otherToken, ownerToken, otherRect, mode))
+                setupWct.reparentActivityToTaskFragment(otherToken, ownerToken)
             } else {
-                setFragmentBounds(wct, otherToken, otherRect)
+                setFragmentWindowingMode(setupWct, otherToken, mode)
+                setFragmentBounds(setupWct, otherToken, otherRect)
+                if (!ownerAlreadyInOther) {
+                    setupWct.reparentActivityToTaskFragment(otherToken, ownerToken)
+                }
             }
 
             if (needCreatePrimary) {
-                wct.createTaskFragment(buildCreationParams(org, primaryToken, ownerToken, primaryRect, mode))
+                setupWct.createTaskFragment(buildCreationParams(org, primaryToken, ownerToken, primaryRect, mode))
             } else {
-                setFragmentBounds(wct, primaryToken, primaryRect)
+                setFragmentWindowingMode(setupWct, primaryToken, mode)
+                setFragmentBounds(setupWct, primaryToken, primaryRect)
             }
+            runCatching { setupWct.clearAdjacentTaskFragments(primaryToken) }
+            applyWct(org, setupWct)
+            lastFragmentCreateUptimeMs = SystemClock.uptimeMillis()
 
-            wct.startActivityInTaskFragment(primaryToken, ownerToken, shadowIntent, null)
-
-            if (!ratio.isFullScreen) {
-                wct.setAdjacentTaskFragments(primaryToken, otherToken, null)
+            // Phase 2: start guest strictly inside the primary pane.
+            val cleanIntent = Intent(shadowIntent).apply {
+                flags = flags and Intent.FLAG_ACTIVITY_NEW_TASK.inv() and Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT.inv()
             }
+            val launchWct = WindowContainerTransaction()
+            launchWct.startActivityInTaskFragment(primaryToken, ownerToken, cleanIntent, null)
+            applyWct(org, launchWct)
 
-            applyWct(org, wct)
+            hostActivity.window.decorView.postDelayed({
+                if (pendingFirstPlacement) {
+                    // Clear pending first so ensure/repair are allowed after the grace window.
+                    pendingFirstPlacement = false
+                    if (!allowGuestInOtherPane) {
+                        Log.w(TAG, "launchFirstApp: deferred repair of pane separation")
+                        repairMisplacedFirstGuestNow()
+                    }
+                }
+            }, 700)
             true
         }.onFailure {
+            pendingFirstPlacement = false
             Log.e(TAG, "launchFirstApp failed", it)
         }.getOrDefault(false)
+    }
+
+    /**
+     * True when the TF should be treated as live.
+     * During pending placement windows, always treat as alive so ensure* never recreates.
+     */
+    private fun isFragmentAlive(token: IBinder?): Boolean {
+        if (token == null) return false
+        if (pendingFirstPlacement || pendingSecondaryPlacement) return true
+        if (fragmentWcTokens.containsKey(token)) return true
+        // Token assigned but organizer callback not yet — avoid creating duplicate TFs.
+        return SystemClock.uptimeMillis() - lastFragmentCreateUptimeMs < 2500L
+    }
+
+    /**
+     * Confirmed dead: organizer no longer reports wcToken, and we are outside
+     * the pending / grace window. Never true during pending placement.
+     */
+    private fun isFragmentConfirmedDead(token: IBinder?): Boolean {
+        if (pendingFirstPlacement || pendingSecondaryPlacement) return false
+        if (token == null) return true
+        if (fragmentWcTokens.containsKey(token)) return false
+        return SystemClock.uptimeMillis() - lastFragmentCreateUptimeMs >= 2500L
+    }
+
+    /**
+     * Single-split only: if the first guest is in the picker TF, reparent onto primary.
+     * Prefer the real token from [onGuestActivityReady]; do not invent guests from empty lists.
+     */
+    private fun repairMisplacedFirstGuest(wct: WindowContainerTransaction): Boolean {
+        if (allowGuestInOtherPane || pendingSecondaryPlacement) return false
+        val primary = primaryAppFragmentToken ?: return false
+        val other = otherPaneFragmentToken ?: return false
+        if (!isFragmentAlive(primary) || !isFragmentAlive(other)) return false
+        val owner = getHostActivityToken()
+        val primaryActs = fragmentActivities[primary].orEmpty()
+        val otherActs = fragmentActivities[other].orEmpty()
+        val primaryGuests = primaryActs.filter { owner == null || it != owner }
+        // Only move guests actually listed (or last seen) in the picker TF.
+        // Do NOT fall back to lastPrimaryGuestActivityToken — BlackBox tokens often
+        // differ from ProxyActivity binders, which falsely reparents an already-correct guest.
+        val otherGuests = otherActs.filter { owner == null || it != owner }
+            .ifEmpty { listOfNotNull(lastOtherGuestActivityToken) }
+        if (otherGuests.isEmpty()) return false
+        if (primaryGuests.isNotEmpty() && otherGuests.all { primaryGuests.contains(it) }) {
+            return false
+        }
+
+        Log.w(TAG, "repair: moving ${otherGuests.size} guest(s) from picker TF into primary TF")
+        otherGuests.forEach { guest ->
+            wct.reparentActivityToTaskFragment(primary, guest)
+        }
+        val ownerAlreadyInOther = owner != null && otherActs.contains(owner)
+        if (owner != null && !ownerAlreadyInOther) {
+            wct.reparentActivityToTaskFragment(other, owner)
+        }
+        lastPrimaryGuestActivityToken = otherGuests.last()
+        lastOtherGuestActivityToken = null
+        if (!pendingRatio.isFullScreen) {
+            val taskBounds = getTaskBounds()
+            val (primaryRect, otherRect) = computeBounds(taskBounds, pendingSide, pendingRatio)
+            setFragmentBounds(wct, primary, primaryRect)
+            setFragmentBounds(wct, other, otherRect)
+            runCatching { wct.clearAdjacentTaskFragments(primary) }
+        }
+        return true
+    }
+
+    /**
+     * Called when a guest Activity reports its token. In single-app mode, immediately
+     * place it into the primary pane so the opposite side is not left black/blank.
+     */
+    fun onGuestActivityReady(activityToken: IBinder, packageName: String) {
+        Log.i(TAG, "onGuestActivityReady pkg=$packageName allowOther=$allowGuestInOtherPane")
+        if (allowGuestInOtherPane) {
+            lastOtherGuestActivityToken = activityToken
+            return
+        }
+        lastPrimaryGuestActivityToken = activityToken
+        val primary = primaryAppFragmentToken ?: return
+        val other = otherPaneFragmentToken ?: return
+        val owner = getHostActivityToken() ?: return
+        val otherActs = fragmentActivities[other].orEmpty()
+        val otherGuests = otherActs.filter { it != owner }
+            .ifEmpty { listOfNotNull(lastOtherGuestActivityToken) }
+        pendingFirstPlacement = false
+
+        runCatching {
+            val org = organizer ?: return
+            val taskBounds = getTaskBounds()
+            val (primaryRect, otherRect) = computeBounds(taskBounds, pendingSide, pendingRatio)
+            val wct = WindowContainerTransaction()
+            // Only reparent when guest is visibly in the picker TF. launchFirstApp already
+            // starts into primary — blindly reparenting the ready token throws
+            // "already child of TaskFragment" (getActivities() is often empty/stale).
+            if (otherGuests.isNotEmpty()) {
+                Log.w(TAG, "onGuestActivityReady: moving ${otherGuests.size} stray guest(s) to primary")
+                otherGuests.forEach { guest ->
+                    wct.reparentActivityToTaskFragment(primary, guest)
+                }
+                val ownerAlreadyInOther = fragmentActivities[other].orEmpty().contains(owner)
+                if (!ownerAlreadyInOther) {
+                    wct.reparentActivityToTaskFragment(other, owner)
+                }
+                lastOtherGuestActivityToken = null
+            }
+            if (pendingRatio.isFullScreen) {
+                val full = Rect(0, 0, taskBounds.width(), taskBounds.height())
+                setFragmentBounds(wct, primary, full)
+                setFragmentBounds(wct, other, full)
+            } else {
+                setFragmentBounds(wct, primary, primaryRect)
+                setFragmentBounds(wct, other, otherRect)
+                runCatching { wct.clearAdjacentTaskFragments(primary) }
+            }
+            applyWct(org, wct)
+            hostActivity.window.decorView.visibility = View.VISIBLE
+            hostActivity.window.decorView.requestLayout()
+        }.onFailure {
+            Log.w(TAG, "onGuestActivityReady layout failed", it)
+        }
+    }
+
+    fun repairMisplacedFirstGuestNow() {
+        if (pendingFirstPlacement || pendingSecondaryPlacement) {
+            Log.i(TAG, "repairMisplacedFirstGuestNow: skip during pending placement")
+            return
+        }
+        if (allowGuestInOtherPane) return
+        val org = organizer ?: return
+        val ownerToken = getHostActivityToken() ?: return
+        val wct = WindowContainerTransaction()
+        val taskBounds = getTaskBounds()
+        val (primaryRect, otherRect) = computeBounds(taskBounds, pendingSide, pendingRatio)
+        // Only recreate when TF is confirmed dead — never during pending grace.
+        ensurePrimaryPane(wct, org, ownerToken, primaryRect)
+        ensureOtherPane(wct, org, ownerToken, otherRect)
+        repairMisplacedFirstGuest(wct)
+        val primary = primaryAppFragmentToken
+        val other = otherPaneFragmentToken
+        if (primary != null && other != null) {
+            setFragmentWindowingMode(wct, primary, WINDOWING_MODE_MULTI_WINDOW)
+            setFragmentWindowingMode(wct, other, WINDOWING_MODE_MULTI_WINDOW)
+            if (pendingRatio.isFullScreen) {
+                val full = Rect(0, 0, taskBounds.width(), taskBounds.height())
+                setFragmentBounds(wct, primary, full)
+                setFragmentBounds(wct, other, full)
+            } else {
+                setFragmentBounds(wct, primary, primaryRect)
+                setFragmentBounds(wct, other, otherRect)
+                runCatching { wct.clearAdjacentTaskFragments(primary) }
+            }
+        }
+        applyWct(org, wct)
+        runCatching {
+            hostActivity.window.decorView.visibility = View.VISIBLE
+            hostActivity.window.decorView.requestLayout()
+        }
+    }
+
+    /**
+     * Recreate primary TF only when confirmed dead.
+     * Forbidden during [pendingFirstPlacement] / [pendingSecondaryPlacement].
+     */
+    private fun ensurePrimaryPane(
+        wct: WindowContainerTransaction,
+        org: TaskFragmentOrganizer,
+        ownerToken: IBinder,
+        bounds: Rect,
+    ): Boolean {
+        if (!isFragmentConfirmedDead(primaryAppFragmentToken)) return false
+        Log.w(TAG, "ensurePrimaryPane: recreating confirmed-dead primary TF")
+        primaryAppFragmentToken?.let {
+            fragmentWcTokens.remove(it)
+            fragmentActivities.remove(it)
+            fragmentActivityCounts.remove(it)
+        }
+        val token = Binder().also { primaryAppFragmentToken = it }
+        wct.createTaskFragment(
+            buildCreationParams(org, token, ownerToken, bounds, WINDOWING_MODE_MULTI_WINDOW),
+        )
+        lastFragmentCreateUptimeMs = SystemClock.uptimeMillis()
+        return true
+    }
+
+    private fun ensureOtherPane(
+        wct: WindowContainerTransaction,
+        org: TaskFragmentOrganizer,
+        ownerToken: IBinder,
+        bounds: Rect,
+    ): Boolean {
+        if (!isFragmentConfirmedDead(otherPaneFragmentToken)) return false
+        Log.w(TAG, "ensureOtherPane: recreating confirmed-dead other TF")
+        otherPaneFragmentToken?.let {
+            fragmentWcTokens.remove(it)
+            fragmentActivities.remove(it)
+            fragmentActivityCounts.remove(it)
+        }
+        val token = Binder().also { otherPaneFragmentToken = it }
+        wct.createTaskFragment(
+            buildCreationParams(org, token, ownerToken, bounds, WINDOWING_MODE_MULTI_WINDOW),
+        )
+        wct.reparentActivityToTaskFragment(token, ownerToken)
+        lastFragmentCreateUptimeMs = SystemClock.uptimeMillis()
+        return true
     }
 
     fun launchSecondApp(
@@ -245,24 +528,119 @@ class DualPaneTaskFragmentManager(
 
     fun hasPrimaryFragment(): Boolean = primaryAppFragmentToken != null
 
+    /**
+     * Keep the surviving guest (currently in the other pane) fullscreen.
+     *
+     * Never [WindowContainerTransaction.deleteTaskFragment] here — deleting a TF whose
+     * activity list is stale can kill both guests. Prefer reparent when tokens are known;
+     * otherwise swap TF roles and collapse the discarded pane to 1×1 until its guest
+     * finishes via close broadcast.
+     */
     fun promoteOtherPaneToFullScreen() {
         val org = organizer ?: return
-        val primaryToken = primaryAppFragmentToken
-        val otherToken = otherPaneFragmentToken ?: return
+        val oldPrimary = primaryAppFragmentToken
+        val oldOther = otherPaneFragmentToken ?: return
+        val ownerToken = getHostActivityToken() ?: return
         val taskBounds = getTaskBounds()
+        val full = Rect(0, 0, taskBounds.width(), taskBounds.height())
+        val collapsed = Rect(0, 0, 1, 1)
 
         runCatching {
             val wct = WindowContainerTransaction()
-            if (primaryToken != null) {
-                wct.clearAdjacentTaskFragments(primaryToken)
-                wct.deleteTaskFragment(primaryToken)
-                primaryAppFragmentToken = null
+            if (oldPrimary != null) {
+                wct.clearAdjacentTaskFragments(oldPrimary)
             }
-            setFragmentBounds(wct, otherToken, Rect(0, 0, taskBounds.width(), taskBounds.height()))
+
+            val otherGuests = fragmentActivities[oldOther].orEmpty().filter { it != ownerToken }
+                .ifEmpty { listOfNotNull(lastOtherGuestActivityToken) }
+
+            if (oldPrimary != null && otherGuests.isNotEmpty()) {
+                otherGuests.forEach { guestToken ->
+                    Log.i(TAG, "promote: reparenting surviving guest onto primary TF")
+                    wct.reparentActivityToTaskFragment(oldPrimary, guestToken)
+                }
+                lastOtherGuestActivityToken = null
+                setFragmentBounds(wct, oldPrimary, full)
+                setFragmentBounds(wct, oldOther, full)
+            } else {
+                // Survivor stays put in other pane. Collapse old primary (do NOT delete).
+                Log.w(TAG, "promote: swap roles without deleteTaskFragment")
+                if (oldPrimary != null) {
+                    setFragmentBounds(wct, oldPrimary, collapsed)
+                    runCatching { wct.reparentActivityToTaskFragment(oldPrimary, ownerToken) }
+                    otherPaneFragmentToken = oldPrimary
+                }
+                setFragmentBounds(wct, oldOther, full)
+                primaryAppFragmentToken = oldOther
+                lastOtherGuestActivityToken = null
+            }
             applyWct(org, wct)
         }.onFailure {
             Log.w(TAG, "promoteOtherPaneToFullScreen failed", it)
         }
+    }
+
+    /**
+     * Restore split after fullscreen so the running guest stays on [side] and the opposite
+     * pane shows MainActivity (picker) — never launch a second copy of the same app.
+     *
+     * Handles both cases:
+     * - guest still in primary TF (common single-app fullscreen)
+     * - guest living in other TF after [promoteOtherPaneToFullScreen]
+     *
+     * @return true if layout was applied (caller should not relaunch); false if no guest
+     *         activity was found and the caller may need to launch one.
+     */
+    fun restoreSplitShowingPicker(side: SplitSide, ratio: WorkspaceRatio): Boolean {
+        if (ratio.isFullScreen) return false
+        val org = organizer ?: return false
+        val ownerToken = getHostActivityToken() ?: return false
+        val otherToken = otherPaneFragmentToken ?: return false
+        val taskBounds = getTaskBounds()
+        val (primaryRect, otherRect) = computeBounds(taskBounds, side, ratio)
+
+        return runCatching {
+            val wct = WindowContainerTransaction()
+            val needCreatePrimary = primaryAppFragmentToken == null
+            val primaryToken = primaryAppFragmentToken ?: Binder().also { primaryAppFragmentToken = it }
+
+            if (needCreatePrimary) {
+                wct.createTaskFragment(
+                    buildCreationParams(org, primaryToken, ownerToken, primaryRect, WINDOWING_MODE_MULTI_WINDOW),
+                )
+            } else {
+                runCatching { wct.clearAdjacentTaskFragments(primaryToken) }
+                setFragmentWindowingMode(wct, primaryToken, WINDOWING_MODE_MULTI_WINDOW)
+                setFragmentBounds(wct, primaryToken, primaryRect)
+            }
+            setFragmentWindowingMode(wct, otherToken, WINDOWING_MODE_MULTI_WINDOW)
+
+            // Any non-host activity currently stacked on the picker pane must move back to primary.
+            val strayGuests = fragmentActivities[otherToken].orEmpty().filter { it != ownerToken }
+                .ifEmpty { listOfNotNull(lastOtherGuestActivityToken) }
+            strayGuests.forEach { guestToken ->
+                Log.i(TAG, "Reparenting guest from picker pane back to primary")
+                wct.reparentActivityToTaskFragment(primaryToken, guestToken)
+            }
+            if (strayGuests.isNotEmpty()) {
+                lastOtherGuestActivityToken = null
+            }
+
+            setFragmentBounds(wct, otherToken, otherRect)
+            // Picker on the opposite side — keep adjacent cleared until a second guest launches.
+            runCatching { wct.clearAdjacentTaskFragments(primaryToken) }
+            applyWct(org, wct)
+
+            val primaryGuests = fragmentActivities[primaryToken].orEmpty().count { it != ownerToken }
+            val hadGuest = strayGuests.isNotEmpty() || primaryGuests > 0 || !needCreatePrimary
+            Log.i(
+                TAG,
+                "restoreSplitShowingPicker needCreate=$needCreatePrimary stray=${strayGuests.size} primaryGuests=$primaryGuests hadGuest=$hadGuest",
+            )
+            hadGuest
+        }.onFailure {
+            Log.e(TAG, "restoreSplitShowingPicker failed", it)
+        }.getOrDefault(false)
     }
 
     fun updateLayout(
@@ -272,30 +650,80 @@ class DualPaneTaskFragmentManager(
         hasSecondaryApp: Boolean,
     ) {
         val org = organizer ?: return
-        val primaryToken = primaryAppFragmentToken ?: return
-        val otherToken = otherPaneFragmentToken ?: return
+        val ownerToken = getHostActivityToken() ?: return
         val taskBounds = getTaskBounds()
+        pendingSide = side
+        pendingRatio = ratio
 
         runCatching {
             val wct = WindowContainerTransaction()
+            val (primaryRect, otherRect) = computeBounds(taskBounds, side, ratio)
+            val full = Rect(0, 0, taskBounds.width(), taskBounds.height())
+
             if (!hasPrimaryApp && !hasSecondaryApp) {
-                wct.clearAdjacentTaskFragments(primaryToken)
-                wct.deleteTaskFragment(primaryToken)
-                primaryAppFragmentToken = null
-                setFragmentBounds(wct, otherToken, Rect(0, 0, taskBounds.width(), taskBounds.height()))
+                val primaryToken = primaryAppFragmentToken
+                if (primaryToken != null) {
+                    runCatching { wct.clearAdjacentTaskFragments(primaryToken) }
+                    if (isFragmentAlive(primaryToken)) {
+                        wct.deleteTaskFragment(primaryToken)
+                    }
+                    primaryAppFragmentToken = null
+                    fragmentActivities.remove(primaryToken)
+                    fragmentActivityCounts.remove(primaryToken)
+                    fragmentWcTokens.remove(primaryToken)
+                }
+                ensureOtherPane(wct, org, ownerToken, full)
+                otherPaneFragmentToken?.let { setFragmentBounds(wct, it, full) }
                 applyWct(org, wct)
                 return
             }
 
-            val (primaryRect, otherRect) = computeBounds(taskBounds, side, ratio)
+            // Recreate only when TF is confirmed dead (never during pending placement).
+            ensureOtherPane(wct, org, ownerToken, if (ratio.isFullScreen) full else otherRect)
+            if (hasPrimaryApp) {
+                val recreated = ensurePrimaryPane(
+                    wct,
+                    org,
+                    ownerToken,
+                    if (ratio.isFullScreen) full else primaryRect,
+                )
+                if (recreated && !hasSecondaryApp) {
+                    val other = otherPaneFragmentToken
+                    val primary = primaryAppFragmentToken
+                    val known = lastPrimaryGuestActivityToken
+                    if (other != null && primary != null && known != null) {
+                        wct.reparentActivityToTaskFragment(primary, known)
+                        wct.reparentActivityToTaskFragment(other, ownerToken)
+                        lastOtherGuestActivityToken = null
+                    }
+                }
+            }
+
+            val primaryToken = primaryAppFragmentToken
+            val otherToken = otherPaneFragmentToken
+            if (primaryToken == null || otherToken == null) {
+                applyWct(org, wct)
+                return
+            }
+
+            setFragmentWindowingMode(wct, primaryToken, WINDOWING_MODE_MULTI_WINDOW)
+            setFragmentWindowingMode(wct, otherToken, WINDOWING_MODE_MULTI_WINDOW)
+            if (hasPrimaryApp && !hasSecondaryApp && lastPrimaryGuestActivityToken != null) {
+                allowGuestInOtherPane = false
+                repairMisplacedFirstGuest(wct)
+            }
             if (ratio.isFullScreen) {
-                wct.clearAdjacentTaskFragments(primaryToken)
-                setFragmentBounds(wct, primaryToken, Rect(0, 0, taskBounds.width(), taskBounds.height()))
-                setFragmentBounds(wct, otherToken, Rect(0, 0, taskBounds.width(), taskBounds.height()))
+                runCatching { wct.clearAdjacentTaskFragments(primaryToken) }
+                setFragmentBounds(wct, primaryToken, full)
+                setFragmentBounds(wct, otherToken, full)
             } else {
                 setFragmentBounds(wct, primaryToken, primaryRect)
                 setFragmentBounds(wct, otherToken, otherRect)
-                wct.setAdjacentTaskFragments(primaryToken, otherToken, null)
+                if (hasSecondaryApp) {
+                    wct.setAdjacentTaskFragments(primaryToken, otherToken, null)
+                } else {
+                    runCatching { wct.clearAdjacentTaskFragments(primaryToken) }
+                }
             }
             applyWct(org, wct)
         }.onFailure {
@@ -322,21 +750,37 @@ class DualPaneTaskFragmentManager(
     }
 
     private fun setFragmentBounds(wct: WindowContainerTransaction, token: IBinder, rect: Rect) {
-        val wcToken = fragmentWcTokens[token] ?: return
+        val wcToken = fragmentWcTokens[token] ?: run {
+            Log.w(TAG, "setFragmentBounds: missing wcToken for $token")
+            return
+        }
+        // Apply both relative and absolute — after overlapping fullscreen, relative alone
+        // can silently no-op on some API 34 builds.
         if (Build.VERSION.SDK_INT >= 34) {
             runCatching { wct.setRelativeBounds(wcToken, rect) }
-                .onFailure { runCatching { wct.setBounds(wcToken, rect) } }
+            runCatching { wct.setBounds(wcToken, rect) }
         } else {
             runCatching { wct.setBounds(wcToken, rect) }
         }
     }
 
+    private fun setFragmentWindowingMode(wct: WindowContainerTransaction, token: IBinder, mode: Int) {
+        val wcToken = fragmentWcTokens[token] ?: return
+        runCatching { wct.setWindowingMode(wcToken, mode) }
+    }
+
     private fun applyWct(org: TaskFragmentOrganizer, wct: WindowContainerTransaction) {
+        // API 34+: app organizers must apply independently or WM throws "Not allowed!".
         if (Build.VERSION.SDK_INT >= 34) {
             runCatching {
-                org.applyTransaction(wct, TRANSIT_CHANGE, false)
-            }.onFailure {
+                org.applyTransaction(wct, TRANSIT_NONE, /* shouldApplyIndependently= */ true)
+            }.recoverCatching {
+                org.applyTransaction(wct, TRANSIT_CHANGE, true)
+            }.recoverCatching {
                 org.applyTransaction(wct)
+            }.onFailure {
+                Log.e(TAG, "applyWct failed", it)
+                throw it
             }
         } else {
             org.applyTransaction(wct)

@@ -51,6 +51,7 @@ public final class GuestWorkspaceOverlay {
         if (guestPkg == null || guestPkg.isEmpty() || guestPkg.equals(hostPkg)) {
             return;
         }
+        reportGuestActivityReady(activity, guestPkg);
         OverlayController controller = CONTROLLERS.get(activity);
         if (controller == null) {
             controller = new OverlayController(activity, guestPkg);
@@ -58,6 +59,28 @@ public final class GuestWorkspaceOverlay {
             controller.attach();
         }
         controller.refreshHandles();
+    }
+
+    /**
+     * Tell the host the real guest Activity token so TaskFragment reparent can target it.
+     * Organizer getActivities() is often empty/stale on these builds.
+     */
+    private static void reportGuestActivityReady(Activity activity, String guestPkg) {
+        Context hostContext = BlackBoxCore.getContext();
+        if (hostContext == null) return;
+        try {
+            java.lang.reflect.Method method = Activity.class.getMethod("getActivityToken");
+            Object token = method.invoke(activity);
+            if (!(token instanceof android.os.IBinder)) return;
+            Intent intent = new Intent(WorkspaceOverlayState.ACTION_GUEST_ACTIVITY_READY);
+            intent.setPackage(BlackBoxCore.getHostPkg());
+            intent.putExtra(WorkspaceOverlayState.EXTRA_PACKAGE, guestPkg);
+            android.os.Bundle extras = new android.os.Bundle();
+            extras.putBinder(WorkspaceOverlayState.EXTRA_ACTIVITY_TOKEN, (android.os.IBinder) token);
+            intent.putExtras(extras);
+            hostContext.sendBroadcast(intent);
+        } catch (Throwable ignored) {
+        }
     }
 
     public static void onDestroy(Activity activity) {
@@ -140,6 +163,9 @@ public final class GuestWorkspaceOverlay {
             rootOverlay.setElevation(120f);
 
             skeletonOverlay = new DragSkeletonOverlayView(ctx);
+            // Absolute screen mapping: shrink previews (1/2→1/3) stay fully inside this
+            // window; expand overflow is painted by the host task overlay.
+            skeletonOverlay.setDrawInScreenCoordinates(true);
             rootOverlay.addView(
                     skeletonOverlay,
                     new FrameLayout.LayoutParams(
@@ -329,19 +355,6 @@ public final class GuestWorkspaceOverlay {
                             if (skeletonOverlay != null) skeletonOverlay.hidePreview();
                             refreshHandles();
                         });
-                    } else if (WorkspaceOverlayState.ACTION_DRAG_PREVIEW.equals(action)) {
-                        boolean active = intent.getBooleanExtra(WorkspaceOverlayState.EXTRA_PREVIEW_ACTIVE, false);
-                        String ratioId = intent.getStringExtra(WorkspaceOverlayState.EXTRA_RATIO_ID);
-                        String sideId = intent.getStringExtra(WorkspaceOverlayState.EXTRA_SIDE_ID);
-                        String label = intent.getStringExtra(WorkspaceOverlayState.EXTRA_PREVIEW_LABEL);
-                        act.runOnUiThread(() -> {
-                            if (skeletonOverlay == null) return;
-                            if (active) {
-                                skeletonOverlay.showPreview(ratioId, sideId, label);
-                            } else {
-                                skeletonOverlay.hidePreview();
-                            }
-                        });
                     } else if (WorkspaceOverlayState.ACTION_CLOSE_GUEST.equals(action)) {
                         String targetPkg = intent.getStringExtra(WorkspaceOverlayState.EXTRA_PACKAGE);
                         if (guestPackage.equals(targetPkg)) {
@@ -375,7 +388,6 @@ public final class GuestWorkspaceOverlay {
             };
             IntentFilter filter = new IntentFilter();
             filter.addAction(WorkspaceOverlayState.ACTION_WORKSPACE_STATE_CHANGED);
-            filter.addAction(WorkspaceOverlayState.ACTION_DRAG_PREVIEW);
             filter.addAction(WorkspaceOverlayState.ACTION_LAUNCH_SECOND_APP);
             filter.addAction(WorkspaceOverlayState.ACTION_CLOSE_GUEST);
             try {
@@ -529,33 +541,48 @@ public final class GuestWorkspaceOverlay {
 
             container.setOnTouchListener(new View.OnTouchListener() {
                 private float downRawX = 0f;
+                private float downRawY = 0f;
                 private String targetSide = null;
+                private boolean dismissPending = false;
 
                 @Override
                 public boolean onTouch(View v, MotionEvent event) {
                     Activity act = activityRef.get();
                     if (act == null) return false;
                     int screenWidth = getScreenWidthPx(act);
-                    int threshold = dp(act, 40);
+                    int sideThreshold = dp(act, 40);
+                    int dismissThreshold = dp(act, 56);
 
                     switch (event.getActionMasked()) {
                         case MotionEvent.ACTION_DOWN: {
                             ViewParent parent = v.getParent();
                             if (parent != null) parent.requestDisallowInterceptTouchEvent(true);
                             downRawX = event.getRawX();
+                            downRawY = event.getRawY();
                             targetSide = currentSide;
+                            dismissPending = false;
                             updateDragPreview(true, currentRatioId, currentSide, buildPreviewLabel(currentRatioId, currentSide));
                             return true;
                         }
                         case MotionEvent.ACTION_MOVE: {
                             float rawX = event.getRawX();
+                            float rawY = event.getRawY();
                             float dx = rawX - downRawX;
+                            float dy = rawY - downRawY;
+                            // Vertical dismiss takes priority once past threshold.
+                            if (dy > dismissThreshold && Math.abs(dy) > Math.abs(dx)) {
+                                dismissPending = true;
+                                targetSide = currentSide;
+                                updateDragPreview(true, currentRatioId, currentSide, "关闭 · 添加应用");
+                                return true;
+                            }
+                            dismissPending = false;
                             if (WorkspaceOverlayState.SIDE_LEFT.equals(currentSide)) {
-                                targetSide = (dx > threshold || rawX > screenWidth * 0.55f)
+                                targetSide = (dx > sideThreshold || rawX > screenWidth * 0.55f)
                                         ? WorkspaceOverlayState.SIDE_RIGHT
                                         : WorkspaceOverlayState.SIDE_LEFT;
                             } else {
-                                targetSide = (dx < -threshold || rawX < screenWidth * 0.45f)
+                                targetSide = (dx < -sideThreshold || rawX < screenWidth * 0.45f)
                                         ? WorkspaceOverlayState.SIDE_LEFT
                                         : WorkspaceOverlayState.SIDE_RIGHT;
                             }
@@ -565,11 +592,14 @@ public final class GuestWorkspaceOverlay {
                         case MotionEvent.ACTION_UP:
                         case MotionEvent.ACTION_CANCEL:
                             updateDragPreview(false, null, null, null);
-                            if (event.getActionMasked() == MotionEvent.ACTION_UP
-                                    && targetSide != null
-                                    && !targetSide.equals(currentSide)) {
-                                sendCommandToHost(WorkspaceOverlayState.CMD_SWAP_SIDE, null, targetSide);
+                            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                                if (dismissPending) {
+                                    sendCommandToHost(WorkspaceOverlayState.CMD_DISMISS_GUEST, null, null);
+                                } else if (targetSide != null && !targetSide.equals(currentSide)) {
+                                    sendCommandToHost(WorkspaceOverlayState.CMD_SWAP_SIDE, null, targetSide);
+                                }
                             }
+                            dismissPending = false;
                             return true;
                         default:
                             return false;
@@ -588,12 +618,10 @@ public final class GuestWorkspaceOverlay {
         }
 
         private void updateDragPreview(boolean active, String ratioId, String sideId, String label) {
+            // Host draws a SYSTEM overlay above every TaskFragment. Guest must not paint
+            // a local card — it would sit under the sibling pane and look "clipped".
             if (skeletonOverlay != null) {
-                if (active) {
-                    skeletonOverlay.showPreview(ratioId, sideId, label);
-                } else {
-                    skeletonOverlay.hidePreview();
-                }
+                skeletonOverlay.hidePreview();
             }
             String key = active ? (ratioId + "|" + sideId + "|" + label) : "OFF";
             if (key.equals(lastBroadcastPreviewKey)) {
