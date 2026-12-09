@@ -551,6 +551,35 @@ class MainActivity : AppCompatActivity() {
     private fun startOneClickPatchAndInstall() {
         if (isPatching || selectedSourceApks.isEmpty()) return
 
+        val pkg = selectedPackageName
+        val isOriginalInstalled = !pkg.isNullOrBlank() &&
+            isPackageInstalled(pkg) &&
+            !isSignedByLocalKey(pkg)
+
+        if (isOriginalInstalled) {
+            AlertDialog.Builder(this)
+                .setTitle("⚠️ 风险警告：原 App 将被卸载")
+                .setMessage(
+                    "使用本功能重签名后，由于 Android 签名机制限制，无法直接覆盖原版应用。\n\n" +
+                        "安装修改版前必须卸载原版「$selectedDisplayName」，这将导致：\n" +
+                        "• 原 App 及其本地数据全部丢失（需重新登录或提前云同步）\n" +
+                        "• 本工具仅自动备份原版 APK 安装包（不含应用数据）\n\n" +
+                        "请确认已备份重要数据后再继续。",
+                )
+                .setNegativeButton("取消", null)
+                .setPositiveButton("已知晓风险，继续") { _, _ ->
+                    proceedOneClickPatchAndInstall()
+                }
+                .show()
+            return
+        }
+
+        proceedOneClickPatchAndInstall()
+    }
+
+    private fun proceedOneClickPatchAndInstall() {
+        if (isPatching || selectedSourceApks.isEmpty()) return
+
         var simpleOptions: PatchOptions? = null
         var advancedSpec: AdvancedPatchSpec? = null
 

@@ -166,11 +166,12 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:background="#26F59E0B"
+                android:background="#33EF4444"
                 android:padding="10dp"
-                android:text="注意：重签名后无法直接覆盖原版，需先卸载原版再安装。微信、支付宝、银行类等带签名自校验的 App 重签后可能闪退或无法登录（详见右上角「使用说明」）。"
-                android:textColor="@color/warning"
-                android:textSize="12sp" />
+                android:text="⚠️ 重要警告：使用本功能重签名后必须卸载原 App 才能安装，会导致原 App 及其本地数据丢失（需提前云同步或备份数据），请谨慎使用！微信、支付宝、银行类等带签名自校验的 App 重签后可能闪退（详见右上角「使用说明」）。"
+                android:textColor="#FCA5A5"
+                android:textSize="12sp"
+                android:textStyle="bold" />
 
             <!-- Mode Switch (Simple vs Advanced, mutually exclusive) -->
             <LinearLayout
