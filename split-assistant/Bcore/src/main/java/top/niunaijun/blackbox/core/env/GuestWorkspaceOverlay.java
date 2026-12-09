@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
@@ -23,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.WeakHashMap;
 
+import black.android.app.BRActivity;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 
@@ -92,6 +94,8 @@ public final class GuestWorkspaceOverlay {
         private String currentSide = WorkspaceOverlayState.SIDE_LEFT;
         private String currentRatioId = WorkspaceOverlayState.RATIO_ONE_THIRD;
         private String lastBroadcastPreviewKey = null;
+        private int initialScreenWidthDp = -1;
+        private boolean recreatePending = false;
 
         OverlayController(Activity activity, String guestPackage) {
             this.activityRef = new WeakReference<>(activity);
@@ -148,7 +152,12 @@ public final class GuestWorkspaceOverlay {
             topLp.topMargin = dp(ctx, 2);
             rootOverlay.addView(topMoveHandle, topLp);
 
-            rootOverlay.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateSystemGestureExclusion());
+            rootOverlay.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                updateSystemGestureExclusion();
+                checkResponsiveRecreate();
+            });
+
+            initialScreenWidthDp = activity.getResources().getConfiguration().screenWidthDp;
 
             FrameLayout.LayoutParams overlayLp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -213,6 +222,46 @@ public final class GuestWorkspaceOverlay {
                 rootOverlay.setSystemGestureExclusionRects(rects);
             } catch (Throwable ignored) {
             }
+        }
+
+        private void checkResponsiveRecreate() {
+            Activity activity = activityRef.get();
+            if (activity == null || activity.isFinishing() || recreatePending) {
+                return;
+            }
+            int currentWidthDp = activity.getResources().getConfiguration().screenWidthDp;
+            if (initialScreenWidthDp <= 0) {
+                initialScreenWidthDp = currentWidthDp;
+                return;
+            }
+            if (Math.abs(currentWidthDp - initialScreenWidthDp) < 24) {
+                return;
+            }
+            // Only recreate when the guest activity did NOT declare configChanges="screenSize"
+            int guestConfigChanges = 0;
+            try {
+                ActivityInfo info = BRActivity.get(activity).mActivityInfo();
+                if (info != null) {
+                    guestConfigChanges = info.configChanges;
+                }
+            } catch (Throwable ignored) {
+            }
+            if ((guestConfigChanges & ActivityInfo.CONFIG_SCREEN_SIZE) != 0) {
+                initialScreenWidthDp = currentWidthDp;
+                return;
+            }
+            recreatePending = true;
+            initialScreenWidthDp = currentWidthDp;
+            rootOverlay.post(() -> {
+                Activity act = activityRef.get();
+                if (act != null && !act.isFinishing()) {
+                    try {
+                        act.recreate();
+                    } catch (Throwable ignored) {
+                        recreatePending = false;
+                    }
+                }
+            });
         }
 
         void detach(boolean finishing) {
