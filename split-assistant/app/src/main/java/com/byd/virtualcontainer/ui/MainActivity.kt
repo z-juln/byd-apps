@@ -26,6 +26,7 @@ import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -56,10 +57,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var splitEmbeddingManager: SplitEmbeddingManager
     private lateinit var skeletonOverlay: DragSkeletonOverlayView
 
+    private data class PendingImport(
+        val id: Long,
+        var statusText: String,
+        var packageName: String? = null,
+    )
+
     private var primaryAppPkg: String? = null
     private var secondaryAppPkg: String? = null
     private var primaryAppSide: SplitSide = SplitSide.LEFT
     private var primaryAppRatio: WorkspaceRatio = WorkspaceRatio.ONE_THIRD
+    private val pendingImports = mutableListOf<PendingImport>()
+    private var nextImportId: Long = 1L
 
     private val workspaceControlReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -101,29 +110,49 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
         if (uris.isNullOrEmpty()) return@registerForActivityResult
-        Toast.makeText(this, "正在导入…", Toast.LENGTH_SHORT).show()
+        val pending = PendingImport(id = nextImportId++, statusText = "正在导入…")
+        pendingImports.add(pending)
+        renderGrid()
         lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                app.apkRepository.importApks(uris)
-            }
-            result.onSuccess { record ->
-                val virtualInstall = if (app.runtime.status.state == RuntimeState.READY) {
-                    app.runtime.install(record)
-                } else {
-                    Result.failure(IllegalStateException(app.runtime.status.detail))
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    app.apkRepository.importApks(uris)
                 }
-                if (virtualInstall.isSuccess) {
-                    Toast.makeText(this@MainActivity, "已添加 ${record.label}", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(
-                        this@MainActivity,
-                        "添加失败：${virtualInstall.exceptionOrNull()?.message}",
-                        Toast.LENGTH_LONG,
-                    ).show()
+                result.onSuccess { record ->
+                    pending.packageName = record.packageName
+                    pending.statusText = "正在安装 ${record.label}…"
+                    renderGrid()
+                    val virtualInstall = withContext(Dispatchers.IO) {
+                        if (app.runtime.status.state == RuntimeState.READY) {
+                            app.runtime.install(record)
+                        } else {
+                            Result.failure(IllegalStateException(app.runtime.status.detail))
+                        }
+                    }
+                    if (virtualInstall.isSuccess) {
+                        Toast.makeText(this@MainActivity, "已添加 ${record.label}", Toast.LENGTH_SHORT).show()
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            app.apkRepository.remove(record)
+                        }
+                        val rawMsg = virtualInstall.exceptionOrNull()?.message.orEmpty()
+                        val displayMsg = if (rawMsg.contains("not support", ignoreCase = true) && rawMsg.contains("abi", ignoreCase = true)) {
+                            "该 APK 为 32 位版本，当前 64 位容器暂不支持，请使用 64 位（arm64-v8a）安装包"
+                        } else {
+                            rawMsg.ifBlank { "未知错误" }
+                        }
+                        Toast.makeText(
+                            this@MainActivity,
+                            "添加失败：$displayMsg",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }.onFailure { error ->
+                    Toast.makeText(this@MainActivity, "导入失败：${error.message}", Toast.LENGTH_LONG).show()
                 }
+            } finally {
+                pendingImports.removeAll { it.id == pending.id }
                 renderGrid()
-            }.onFailure { error ->
-                Toast.makeText(this@MainActivity, "导入失败：${error.message}", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -185,8 +214,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderGrid() {
         val pickerMode = primaryAppPkg != null && secondaryAppPkg == null && !primaryAppRatio.isFullScreen
+        val installingPackages = pendingImports.mapNotNull { it.packageName }.toSet()
         val records = app.packageStore.getAll().filterNot { record ->
-            pickerMode && (record.packageName == primaryAppPkg || record.packageName == secondaryAppPkg)
+            record.packageName in installingPackages ||
+                (pickerMode && (record.packageName == primaryAppPkg || record.packageName == secondaryAppPkg))
         }
 
         val density = resources.displayMetrics.density
@@ -207,6 +238,11 @@ class MainActivity : AppCompatActivity() {
             val isRunningPrimary = pickerMode && record.packageName == primaryAppPkg
             val tile = createAppTile(record, isRunningPrimary, pickerMode)
             gridApps.addView(tile, createGridItemParams(tileWidth, margin))
+        }
+
+        pendingImports.forEach { pending ->
+            val loadingTile = createLoadingTile(pending.statusText)
+            gridApps.addView(loadingTile, createGridItemParams(tileWidth, margin))
         }
 
         val addTile = createAddTile()
@@ -292,6 +328,43 @@ class MainActivity : AppCompatActivity() {
                 true
             }
         }
+        return card
+    }
+
+    private fun createLoadingTile(statusText: String): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(14), dp(12), dp(12))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#162032"))
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.parseColor("#334155"))
+            }
+        }
+
+        val spinner = ProgressBar(this).apply {
+            isIndeterminate = true
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#60A5FA"))
+        }
+        card.addView(spinner, LinearLayout.LayoutParams(dp(40), dp(40)))
+
+        val label = TextView(this).apply {
+            text = statusText
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val labelLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply {
+            topMargin = dp(14)
+        }
+        card.addView(label, labelLp)
+
         return card
     }
 
