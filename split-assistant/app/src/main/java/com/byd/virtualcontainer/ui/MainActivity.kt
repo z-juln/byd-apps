@@ -10,9 +10,14 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -35,6 +40,7 @@ import com.byd.virtualcontainer.model.VirtualPackageRecord
 import com.byd.virtualcontainer.model.WorkspaceRatio
 import com.byd.virtualcontainer.runtime.RuntimeState
 import com.byd.virtualcontainer.runtime.SplitEmbeddingManager
+import com.byd.virtualcontainer.runtime.UpdateChecker
 import com.byd.virtualcontainer.runtime.WorkspaceSplitConfig
 import com.byd.virtualcontainer.storage.AppWindowMemoryStore
 import kotlinx.coroutines.Dispatchers
@@ -149,7 +155,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         registerWorkspaceControlReceiver()
+        findViewById<View>(R.id.btnAbout).setOnClickListener { showAboutDialog() }
         gridApps.post { renderGrid() }
+        checkForUpdates(getCurrentVersionName(), silent = true)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -501,6 +509,116 @@ class MainActivity : AppCompatActivity() {
                     }
             }
             .show()
+    }
+
+    private fun getCurrentVersionName(): String {
+        return runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull().orEmpty().ifBlank { "0.0.1" }
+    }
+
+    private fun showAboutDialog() {
+        val versionName = getCurrentVersionName()
+        val authorName = "z-juln"
+        val authorUrl = "https://github.com/z-juln"
+        val repoUrl = UpdateChecker.REPO_URL
+        val rawText = """
+            应用名称：分屏助手
+            当前版本：v$versionName
+            开发者：$authorName（个人开发，非比亚迪官方）
+            开源地址：$repoUrl
+            
+            说明：本工具用于在车机/平板等大屏设备上自由分屏运行应用，不收集任何用户数据。
+        """.trimIndent()
+
+        val spannable = SpannableString(rawText)
+        fun linkify(target: String, url: String) {
+            val start = rawText.indexOf(target)
+            if (start >= 0) {
+                spannable.setSpan(
+                    object : ClickableSpan() {
+                        override fun onClick(widget: View) {
+                            openUrl(url)
+                        }
+                    },
+                    start,
+                    start + target.length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+            }
+        }
+        linkify(authorName, authorUrl)
+        linkify(repoUrl, repoUrl)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("关于分屏助手")
+            .setMessage(spannable)
+            .setPositiveButton("检查更新") { _, _ -> checkForUpdates(versionName) }
+            .setNeutralButton("更新日志") { _, _ -> showChangelogDialog() }
+            .setNegativeButton("关闭", null)
+            .show()
+
+        dialog.findViewById<TextView>(android.R.id.message)?.apply {
+            movementMethod = LinkMovementMethod.getInstance()
+            setLinkTextColor(Color.parseColor("#60A5FA"))
+        }
+    }
+
+    private fun showChangelogDialog() {
+        Toast.makeText(this, "正在加载更新日志…", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val changelog = withContext(Dispatchers.IO) {
+                UpdateChecker.fetchChangelog()
+            }
+            if (isFinishing || isDestroyed) return@launch
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("更新日志")
+                .setMessage(changelog)
+                .setPositiveButton("我知道了", null)
+                .setNeutralButton("打开 Releases") { _, _ -> openUrl(UpdateChecker.RELEASES_PAGE_URL) }
+                .show()
+        }
+    }
+
+    private fun checkForUpdates(currentVersion: String, silent: Boolean = false) {
+        if (!silent) {
+            Toast.makeText(this, "正在检查更新（当前 v$currentVersion）…", Toast.LENGTH_SHORT).show()
+        }
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                UpdateChecker.check(currentVersion)
+            }
+            if (isFinishing || isDestroyed) return@launch
+            if (silent && !result.hasUpdate) {
+                return@launch
+            }
+
+            val builder = AlertDialog.Builder(this@MainActivity)
+                .setTitle(if (result.hasUpdate) "发现新版本" else "检查更新")
+                .setMessage(
+                    if (!result.releaseNotes.isNullOrBlank()) {
+                        "${result.message}\n\n更新说明：\n${result.releaseNotes}"
+                    } else {
+                        result.message
+                    },
+                )
+                .setNegativeButton("关闭", null)
+
+            if (result.hasUpdate && !result.downloadUrl.isNullOrBlank()) {
+                builder.setPositiveButton("下载更新") { _, _ -> openUrl(result.downloadUrl) }
+            } else if (!result.downloadUrl.isNullOrBlank()) {
+                builder.setNeutralButton("打开 Releases") { _, _ -> openUrl(result.downloadUrl) }
+            }
+            builder.show()
+        }
+    }
+
+    private fun openUrl(url: String) {
+        runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }.onFailure {
+            Toast.makeText(this, "无法打开链接：$url", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun dp(value: Int): Int {
