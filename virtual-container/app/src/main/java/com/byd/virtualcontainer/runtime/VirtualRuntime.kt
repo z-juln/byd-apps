@@ -1,0 +1,121 @@
+package com.byd.virtualcontainer.runtime
+
+import android.content.Context
+import android.content.Intent
+import com.byd.virtualcontainer.model.ContainerSizeProfile
+import com.byd.virtualcontainer.model.VirtualPackageRecord
+import java.io.File
+import top.niunaijun.blackbox.core.env.ContainerWindowConfig
+
+enum class RuntimeState {
+    READY,
+    UNSUPPORTED,
+    ERROR,
+}
+
+data class RuntimeStatus(
+    val state: RuntimeState,
+    val title: String,
+    val detail: String,
+)
+
+interface VirtualRuntime {
+    val status: RuntimeStatus
+
+    fun initialize()
+
+    fun install(packageRecord: VirtualPackageRecord): Result<Unit>
+
+    fun launch(
+        packageRecord: VirtualPackageRecord,
+        profile: ContainerSizeProfile,
+        splitEmbedded: Boolean = false,
+    ): Result<Unit>
+
+    fun prepareEmbeddedLaunchIntent(packageRecord: VirtualPackageRecord): Result<Intent>
+
+    fun uninstall(packageRecord: VirtualPackageRecord): Result<Unit>
+}
+
+class BlackBoxRuntimeAdapter(
+    private val context: Context,
+) : VirtualRuntime {
+    override var status: RuntimeStatus = RuntimeStatus(
+        state = RuntimeState.UNSUPPORTED,
+        title = "虚拟运行时未就绪",
+        detail = "正在初始化虚拟容器运行时…",
+    )
+        private set
+
+    override fun initialize() {
+        val sdk = android.os.Build.VERSION.SDK_INT
+        status = runCatching {
+            top.niunaijun.blackbox.BlackBoxCore.getBPackageManager()
+                .getInstalledPackages(0, 0)
+            RuntimeStatus(
+                state = RuntimeState.READY,
+                title = "虚拟容器已就绪",
+                detail = "API $sdk · 支持 1/1、1/2、1/3、2/3 拖拽分屏与位置记忆",
+            )
+        }.getOrElse { error ->
+            RuntimeStatus(
+                state = RuntimeState.UNSUPPORTED,
+                title = "当前设备暂不支持虚拟启动",
+                detail = "API $sdk · 初始化失败：${error.message ?: error.javaClass.simpleName}",
+            )
+        }
+    }
+
+    override fun install(packageRecord: VirtualPackageRecord): Result<Unit> {
+        if (status.state != RuntimeState.READY) {
+            return Result.failure(IllegalStateException(status.detail))
+        }
+        return runCatching {
+            val result = top.niunaijun.blackbox.BlackBoxCore.get()
+                .installPackageAsUser(File(packageRecord.apkPath), 0)
+            check(result.success) { result.msg ?: "虚拟安装失败" }
+        }
+    }
+
+    override fun launch(
+        packageRecord: VirtualPackageRecord,
+        profile: ContainerSizeProfile,
+        splitEmbedded: Boolean,
+    ): Result<Unit> {
+        if (status.state != RuntimeState.READY) {
+            return Result.failure(IllegalStateException(status.detail))
+        }
+        return runCatching {
+            ContainerWindowConfig.save(
+                context,
+                profile.widthDp,
+                profile.heightDp,
+                profile.densityDpi,
+                profile.toConfiguration().orientation,
+                splitEmbedded,
+            )
+            check(top.niunaijun.blackbox.BlackBoxCore.get().launchApk(packageRecord.packageName, 0)) {
+                "找不到可启动入口：${packageRecord.packageName}"
+            }
+        }
+    }
+
+    override fun prepareEmbeddedLaunchIntent(packageRecord: VirtualPackageRecord): Result<Intent> {
+        if (status.state != RuntimeState.READY) {
+            return Result.failure(IllegalStateException(status.detail))
+        }
+        return runCatching {
+            ContainerWindowConfig.save(context, 0, 0, 0, 0, true)
+            val intent = top.niunaijun.blackbox.BlackBoxCore.get()
+                .prepareLaunchApkIntent(packageRecord.packageName, 0)
+            checkNotNull(intent) { "找不到可启动入口：${packageRecord.packageName}" }
+        }
+    }
+
+    override fun uninstall(packageRecord: VirtualPackageRecord): Result<Unit> {
+        return runCatching {
+            top.niunaijun.blackbox.BlackBoxCore.get()
+                .uninstallPackage(packageRecord.packageName)
+        }
+    }
+}

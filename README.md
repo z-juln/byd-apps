@@ -41,6 +41,12 @@ https://github.com/z-juln/77-pet-app/releases
 
 https://github.com/z-juln/byd-apps/releases
 
+## 虚拟容器 MVP
+
+不使用 ADB、不修改 BYD 系统白名单、不卸载原 App 的 APK 容器验证工程。当前版本已接入 BlackBox 兼容实验桥，并在 API 34 模拟器验证宿主与后台服务可启动；真实车机和第三方 APK 仍需逐项验证。
+
+工程说明：[virtual-container/README.md](./virtual-container/README.md)
+
 ## 贡献与发布
 
 开发规范与每次发布流程（版本号、打 Tag、GitHub Release）请见 [CONTRIBUTING.md](./CONTRIBUTING.md)。

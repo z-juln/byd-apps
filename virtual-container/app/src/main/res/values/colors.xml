@@ -1,0 +1,13 @@
+<resources>
+    <color name="bg_root">#0E141D</color>
+    <color name="bg_card">#18212D</color>
+    <color name="bg_card_elevated">#222E3D</color>
+    <color name="bg_input">#101721</color>
+    <color name="text_primary">#F3F6FA</color>
+    <color name="text_secondary">#A7B4C5</color>
+    <color name="text_muted">#738196</color>
+    <color name="accent">#3F83F8</color>
+    <color name="warning">#F5B942</color>
+    <color name="danger">#FCA5A5</color>
+    <color name="border_subtle">#405064</color>
+</resources>

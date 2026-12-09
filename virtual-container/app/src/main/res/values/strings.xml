@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">分屏助手</string>
+    <string name="app_subtitle">无 ADB 的应用容器与尺寸管理</string>
+    <string name="btn_import_apk">导入 APK</string>
+    <string name="btn_refresh">刷新</string>
+    <string name="btn_launch">启动</string>
+    <string name="btn_remove">移除</string>
+    <string name="empty_apps">还没有导入应用\n点击右上角「导入 APK」开始</string>
+</resources>
