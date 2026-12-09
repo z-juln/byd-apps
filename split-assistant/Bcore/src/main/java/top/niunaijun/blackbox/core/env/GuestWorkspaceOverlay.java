@@ -37,6 +37,7 @@ import top.niunaijun.blackbox.app.BActivityThread;
 public final class GuestWorkspaceOverlay {
     private static final String OVERLAY_TAG = "byd_workspace_overlay_v3";
     private static final WeakHashMap<Activity, OverlayController> CONTROLLERS = new WeakHashMap<>();
+    private static volatile String sLastLaunchToken;
 
     private GuestWorkspaceOverlay() {
     }
@@ -65,7 +66,17 @@ public final class GuestWorkspaceOverlay {
         }
         OverlayController controller = CONTROLLERS.remove(activity);
         if (controller != null) {
-            controller.detach(activity.isFinishing());
+            boolean hasOtherAlive = false;
+            for (java.util.Map.Entry<Activity, OverlayController> entry : CONTROLLERS.entrySet()) {
+                Activity other = entry.getKey();
+                OverlayController otherCtrl = entry.getValue();
+                if (other != null && !other.isFinishing() && !other.isDestroyed()
+                        && otherCtrl != null && controller.guestPackage.equals(otherCtrl.guestPackage)) {
+                    hasOtherAlive = true;
+                    break;
+                }
+            }
+            controller.detach(activity.isFinishing() && !hasOtherAlive);
         }
     }
 
@@ -122,6 +133,8 @@ public final class GuestWorkspaceOverlay {
             Context ctx = activity;
             rootOverlay = new FrameLayout(ctx);
             rootOverlay.setTag(OVERLAY_TAG);
+            rootOverlay.setClipChildren(false);
+            rootOverlay.setClipToPadding(false);
             rootOverlay.setClickable(false);
             rootOverlay.setFocusable(false);
             rootOverlay.setElevation(120f);
@@ -179,19 +192,33 @@ public final class GuestWorkspaceOverlay {
             if (isFullScreen) {
                 leftResizeHandle.setVisibility(View.VISIBLE);
                 rightResizeHandle.setVisibility(View.VISIBLE);
+                applyHalfEdgeOffset(leftResizeHandle, true, false);
+                applyHalfEdgeOffset(rightResizeHandle, false, false);
                 topMoveHandle.setVisibility(View.GONE);
             } else {
                 topMoveHandle.setVisibility(View.VISIBLE);
                 if (WorkspaceOverlayState.SIDE_LEFT.equals(currentSide)) {
                     leftResizeHandle.setVisibility(View.GONE);
                     rightResizeHandle.setVisibility(View.VISIBLE);
+                    applyHalfEdgeOffset(rightResizeHandle, false, true);
                 } else {
                     leftResizeHandle.setVisibility(View.VISIBLE);
                     rightResizeHandle.setVisibility(View.GONE);
+                    applyHalfEdgeOffset(leftResizeHandle, true, true);
                 }
             }
             rootOverlay.bringToFront();
             rootOverlay.post(this::updateSystemGestureExclusion);
+        }
+
+        private void applyHalfEdgeOffset(View handle, boolean isLeftEdge, boolean splitCenter) {
+            if (!(handle instanceof ViewGroup)) return;
+            Context ctx = handle.getContext();
+            float shift = splitCenter ? (isLeftEdge ? -dp(ctx, 7) : dp(ctx, 7)) : 0f;
+            ViewGroup vg = (ViewGroup) handle;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                vg.getChildAt(i).setTranslationX(shift);
+            }
         }
 
         private void updateSystemGestureExclusion() {
@@ -315,10 +342,27 @@ public final class GuestWorkspaceOverlay {
                                 skeletonOverlay.hidePreview();
                             }
                         });
+                    } else if (WorkspaceOverlayState.ACTION_CLOSE_GUEST.equals(action)) {
+                        String targetPkg = intent.getStringExtra(WorkspaceOverlayState.EXTRA_PACKAGE);
+                        if (guestPackage.equals(targetPkg)) {
+                            act.runOnUiThread(() -> {
+                                try {
+                                    act.finish();
+                                } catch (Throwable ignored) {
+                                }
+                            });
+                        }
                     } else if (WorkspaceOverlayState.ACTION_LAUNCH_SECOND_APP.equals(action)) {
                         String targetPrimary = intent.getStringExtra(WorkspaceOverlayState.EXTRA_PACKAGE);
                         Intent launchIntent = intent.getParcelableExtra(WorkspaceOverlayState.EXTRA_LAUNCH_INTENT);
+                        String launchToken = intent.getStringExtra("launch_token");
                         if (launchIntent != null && guestPackage.equals(targetPrimary)) {
+                            if (launchToken != null && launchToken.equals(sLastLaunchToken)) {
+                                return;
+                            }
+                            if (launchToken != null) {
+                                sLastLaunchToken = launchToken;
+                            }
                             act.runOnUiThread(() -> {
                                 try {
                                     act.startActivity(launchIntent);
@@ -333,6 +377,7 @@ public final class GuestWorkspaceOverlay {
             filter.addAction(WorkspaceOverlayState.ACTION_WORKSPACE_STATE_CHANGED);
             filter.addAction(WorkspaceOverlayState.ACTION_DRAG_PREVIEW);
             filter.addAction(WorkspaceOverlayState.ACTION_LAUNCH_SECOND_APP);
+            filter.addAction(WorkspaceOverlayState.ACTION_CLOSE_GUEST);
             try {
                 if (Build.VERSION.SDK_INT >= 33) {
                     java.lang.reflect.Method method = Context.class.getMethod(
@@ -352,17 +397,20 @@ public final class GuestWorkspaceOverlay {
 
         private View createVerticalHandle(Context ctx, final boolean isLeftEdge) {
             FrameLayout container = new FrameLayout(ctx);
+            container.setClipChildren(false);
+            container.setClipToPadding(false);
 
             // Subtle dark dock backing so the handle is clearly distinguishable from system edges
             View dock = new View(ctx);
             GradientDrawable dockBg = new GradientDrawable();
-            dockBg.setColor(Color.parseColor("#880F172A"));
+            dockBg.setColor(Color.parseColor("#B81E293B"));
             dockBg.setCornerRadius(dp(ctx, 10));
+            dockBg.setStroke(dp(ctx, 1), Color.parseColor("#55FFFFFF"));
             dock.setBackground(dockBg);
-            FrameLayout.LayoutParams dockLp = new FrameLayout.LayoutParams(dp(ctx, 18), dp(ctx, 74));
+            FrameLayout.LayoutParams dockLp = new FrameLayout.LayoutParams(dp(ctx, 14), dp(ctx, 74));
             dockLp.gravity = (isLeftEdge ? Gravity.START : Gravity.END) | Gravity.CENTER_VERTICAL;
-            dockLp.leftMargin = isLeftEdge ? dp(ctx, 6) : 0;
-            dockLp.rightMargin = isLeftEdge ? 0 : dp(ctx, 6);
+            dockLp.leftMargin = 0;
+            dockLp.rightMargin = 0;
             container.addView(dock, dockLp);
 
             View pill = new View(ctx);
@@ -374,8 +422,8 @@ public final class GuestWorkspaceOverlay {
 
             FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(dp(ctx, 6), dp(ctx, 52));
             pillLp.gravity = (isLeftEdge ? Gravity.START : Gravity.END) | Gravity.CENTER_VERTICAL;
-            pillLp.leftMargin = isLeftEdge ? dp(ctx, 12) : 0;
-            pillLp.rightMargin = isLeftEdge ? 0 : dp(ctx, 12);
+            pillLp.leftMargin = isLeftEdge ? dp(ctx, 4) : 0;
+            pillLp.rightMargin = isLeftEdge ? 0 : dp(ctx, 4);
             container.addView(pill, pillLp);
 
             container.setOnTouchListener(new View.OnTouchListener() {
@@ -421,9 +469,19 @@ public final class GuestWorkspaceOverlay {
                                 } else {
                                     fraction = (screenWidth - rawX) / (float) screenWidth;
                                 }
-                                fraction = Math.max(0.15f, Math.min(1f, fraction));
-                                pendingRatioId = WorkspaceOverlayState.snapRatioFromFraction(fraction);
-                                pendingSideId = currentSide;
+                                WorkspaceOverlayState currentState = WorkspaceOverlayState.load(BlackBoxCore.getContext());
+                                boolean hasSecondary = currentState.secondaryPackage != null && !currentState.secondaryPackage.isEmpty();
+                                if (hasSecondary && fraction <= 0.16f) {
+                                    // Dragged all the way to collapse primary app -> expand secondary app to full screen
+                                    pendingRatioId = WorkspaceOverlayState.RATIO_FULL;
+                                    pendingSideId = WorkspaceOverlayState.SIDE_LEFT.equals(currentSide)
+                                            ? WorkspaceOverlayState.SIDE_RIGHT
+                                            : WorkspaceOverlayState.SIDE_LEFT;
+                                } else {
+                                    fraction = Math.max(0.15f, Math.min(1f, fraction));
+                                    pendingRatioId = WorkspaceOverlayState.snapRatioFromFraction(fraction);
+                                    pendingSideId = currentSide;
+                                }
                             }
                             String label = buildPreviewLabel(pendingRatioId, pendingSideId);
                             updateDragPreview(true, pendingRatioId, pendingSideId, label);

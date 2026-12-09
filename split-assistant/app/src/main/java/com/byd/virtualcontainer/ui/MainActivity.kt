@@ -39,10 +39,9 @@ import com.byd.virtualcontainer.model.ContainerSizeProfile
 import com.byd.virtualcontainer.model.SplitSide
 import com.byd.virtualcontainer.model.VirtualPackageRecord
 import com.byd.virtualcontainer.model.WorkspaceRatio
+import com.byd.virtualcontainer.runtime.DualPaneTaskFragmentManager
 import com.byd.virtualcontainer.runtime.RuntimeState
-import com.byd.virtualcontainer.runtime.SplitEmbeddingManager
 import com.byd.virtualcontainer.runtime.UpdateChecker
-import com.byd.virtualcontainer.runtime.WorkspaceSplitConfig
 import com.byd.virtualcontainer.storage.AppWindowMemoryStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -54,8 +53,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var app: VirtualContainerApplication
     private lateinit var gridApps: GridLayout
     private lateinit var memoryStore: AppWindowMemoryStore
-    private lateinit var splitEmbeddingManager: SplitEmbeddingManager
+    private lateinit var dualPaneManager: DualPaneTaskFragmentManager
     private lateinit var skeletonOverlay: DragSkeletonOverlayView
+    private var pickerHalfHandle: FrameLayout? = null
 
     private data class PendingImport(
         val id: Long,
@@ -165,28 +165,42 @@ class MainActivity : AppCompatActivity() {
         gridApps = findViewById(R.id.gridApps)
         memoryStore = AppWindowMemoryStore(this)
         skeletonOverlay = DragSkeletonOverlayView(this).apply { elevation = 120f }
-        findViewById<ViewGroup>(android.R.id.content).addView(
+        val contentRoot = findViewById<ViewGroup>(android.R.id.content)
+        contentRoot.addView(
             skeletonOverlay,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
-
-        splitEmbeddingManager = SplitEmbeddingManager(this)
-        splitEmbeddingManager.installRulesIfNeeded()
-        if (splitEmbeddingManager.isSupported()) {
-            lifecycleScope.launch {
-                splitEmbeddingManager.splitInfoFlow(this@MainActivity).collect { splits ->
-                    splitEmbeddingManager.onActiveSplitsChanged(splits)
-                }
-            }
+        pickerHalfHandle = createPickerHalfHandle().also { handle ->
+            handle.visibility = View.GONE
+            contentRoot.addView(handle)
         }
+
+        dualPaneManager = DualPaneTaskFragmentManager(this)
+        dualPaneManager.register()
 
         registerWorkspaceControlReceiver()
         findViewById<View>(R.id.btnAbout).setOnClickListener { showAboutDialog() }
         gridApps.post { renderGrid() }
+        ensureVirtualPackagesInstalled()
         checkForUpdates(getCurrentVersionName(), silent = true)
+    }
+
+    private fun ensureVirtualPackagesInstalled() {
+        lifecycleScope.launch {
+            val records = withContext(Dispatchers.IO) { app.packageStore.getAll() }
+            if (records.isEmpty()) return@launch
+            withContext(Dispatchers.IO) {
+                records.forEach { record ->
+                    runCatching { app.runtime.install(record) }
+                }
+            }
+            if (!isFinishing && !isDestroyed) {
+                renderGrid()
+            }
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -196,6 +210,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(workspaceControlReceiver) }
+        dualPaneManager.unregister()
         super.onDestroy()
     }
 
@@ -212,8 +227,90 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun createPickerHalfHandle(): FrameLayout {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density + 0.5f).toInt()
+        val container = FrameLayout(this).apply {
+            elevation = 110f
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = FrameLayout.LayoutParams(dp(24), dp(84)).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            }
+        }
+        val dock = View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#B81E293B"))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.parseColor("#55FFFFFF"))
+            }
+        }
+        container.addView(
+            dock,
+            FrameLayout.LayoutParams(dp(14), dp(74)).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            },
+        )
+        val pill = View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#EE3B82F6"))
+                cornerRadius = dp(4).toFloat()
+                setStroke(dp(1), Color.parseColor("#E6FFFFFF"))
+            }
+        }
+        container.addView(
+            pill,
+            FrameLayout.LayoutParams(dp(6), dp(52)).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                rightMargin = dp(4)
+            },
+        )
+        return container
+    }
+
+    private fun updatePickerHalfHandle(pickerMode: Boolean) {
+        val handle = pickerHalfHandle ?: return
+        if (!pickerMode) {
+            handle.visibility = View.GONE
+            return
+        }
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density + 0.5f).toInt()
+        // MainActivity is on the opposite side of primaryAppSide:
+        // if primaryAppSide == LEFT, MainActivity is on RIGHT -> its inner edge is START (left)
+        // if primaryAppSide == RIGHT, MainActivity is on LEFT -> its inner edge is END (right)
+        val onLeftEdge = primaryAppSide == SplitSide.LEFT
+        val edgeGravity = (if (onLeftEdge) Gravity.START else Gravity.END) or Gravity.CENTER_VERTICAL
+        val shift = if (onLeftEdge) -dp(7).toFloat() else dp(7).toFloat()
+
+        (handle.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.gravity = edgeGravity
+            handle.layoutParams = lp
+        }
+        if (handle.childCount >= 2) {
+            val dock = handle.getChildAt(0)
+            (dock.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.gravity = edgeGravity
+                dock.layoutParams = lp
+            }
+            dock.translationX = shift
+
+            val pill = handle.getChildAt(1)
+            (pill.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.gravity = edgeGravity
+                lp.leftMargin = if (onLeftEdge) dp(4) else 0
+                lp.rightMargin = if (onLeftEdge) 0 else dp(4)
+                pill.layoutParams = lp
+            }
+            pill.translationX = shift
+        }
+        handle.visibility = View.VISIBLE
+        handle.bringToFront()
+    }
+
     private fun renderGrid() {
         val pickerMode = primaryAppPkg != null && secondaryAppPkg == null && !primaryAppRatio.isFullScreen
+        updatePickerHalfHandle(pickerMode)
         val installingPackages = pendingImports.mapNotNull { it.packageName }.toSet()
         val records = app.packageStore.getAll().filterNot { record ->
             record.packageName in installingPackages ||
@@ -317,7 +414,8 @@ class MainActivity : AppCompatActivity() {
 
         if (!isRunningPrimary) {
             card.setOnClickListener {
-                if (pickerMode) {
+                val inPicker = primaryAppPkg != null && secondaryAppPkg == null && !primaryAppRatio.isFullScreen
+                if (inPicker) {
                     launchSecondApp(record)
                 } else {
                     launchFirstApp(record)
@@ -429,10 +527,13 @@ class MainActivity : AppCompatActivity() {
 
         syncWorkspaceAndApplySplit()
 
-        if (splitEmbeddingManager.isSupported()) {
+        if (dualPaneManager.isSupported()) {
             app.runtime.prepareEmbeddedLaunchIntent(record)
                 .onSuccess { shadowIntent ->
-                    startActivity(shadowIntent)
+                    val ok = dualPaneManager.launchFirstApp(shadowIntent, primaryAppSide, primaryAppRatio)
+                    if (!ok) {
+                        startActivity(shadowIntent)
+                    }
                     renderGrid()
                 }
                 .onFailure(::showLaunchError)
@@ -455,24 +556,61 @@ class MainActivity : AppCompatActivity() {
         val secondRatio = primaryAppRatio.complement()
         memoryStore.save(record.packageName, AppWindowMemory(side = secondSide, ratio = secondRatio))
 
-        syncWorkspaceAndApplySplit()
+        // Persist overlay state only — do NOT call updateLayout/setAdjacent yet.
+        // Setting adjacent before startActivityInTaskFragment causes AOSP to redirect
+        // the second app into the primary TaskFragment.
+        WorkspaceOverlayState.save(
+            this,
+            primaryAppRatio.id,
+            primaryAppPkg.orEmpty(),
+            primaryAppSide.id,
+            secondaryAppPkg.orEmpty(),
+        )
 
         app.runtime.prepareEmbeddedLaunchIntent(record)
             .onSuccess { shadowIntent ->
-                val broadcast = Intent(WorkspaceOverlayState.ACTION_LAUNCH_SECOND_APP).apply {
-                    setPackage(packageName)
-                    putExtra(WorkspaceOverlayState.EXTRA_PACKAGE, firstPkg)
-                    putExtra(WorkspaceOverlayState.EXTRA_LAUNCH_INTENT, shadowIntent)
+                val ok = dualPaneManager.launchSecondApp(shadowIntent, primaryAppSide, primaryAppRatio)
+                if (!ok) {
+                    startActivity(shadowIntent)
                 }
-                sendBroadcast(broadcast)
                 renderGrid()
             }
             .onFailure(::showLaunchError)
     }
 
+    private fun closeGuestApp(packageName: String) {
+        val intent = Intent(WorkspaceOverlayState.ACTION_CLOSE_GUEST).apply {
+            setPackage(this@MainActivity.packageName)
+            putExtra(WorkspaceOverlayState.EXTRA_PACKAGE, packageName)
+        }
+        sendBroadcast(intent)
+    }
+
     private fun handleGuestResize(packageName: String, newRatio: WorkspaceRatio, requestedSide: SplitSide?) {
         val primary = primaryAppPkg ?: packageName
         val secondary = secondaryAppPkg
+
+        // 双 App 同屏时拖拽到左/右边缘 -> 保留一侧全屏并关闭另一侧 App
+        if (newRatio.isFullScreen && secondary != null) {
+            val keepSecondary = requestedSide == primaryAppSide.opposite() || packageName == secondary
+            if (keepSecondary) {
+                closeGuestApp(primary)
+                primaryAppPkg = secondary
+                secondaryAppPkg = null
+                primaryAppSide = requestedSide ?: primaryAppSide.opposite()
+                primaryAppRatio = WorkspaceRatio.FULL
+                memoryStore.save(secondary, AppWindowMemory(side = primaryAppSide, ratio = WorkspaceRatio.FULL))
+                dualPaneManager.promoteOtherPaneToFullScreen()
+            } else {
+                closeGuestApp(secondary)
+                secondaryAppPkg = null
+                primaryAppRatio = WorkspaceRatio.FULL
+                memoryStore.save(primary, AppWindowMemory(side = primaryAppSide, ratio = WorkspaceRatio.FULL))
+            }
+            syncWorkspaceAndApplySplit()
+            renderGrid()
+            return
+        }
 
         if (requestedSide != null && primaryAppRatio.isFullScreen && !newRatio.isFullScreen) {
             primaryAppSide = if (packageName == secondary) requestedSide.opposite() else requestedSide
@@ -492,6 +630,17 @@ class MainActivity : AppCompatActivity() {
                     secondary,
                     AppWindowMemory(side = primaryAppSide.opposite(), ratio = newRatio.complement()),
                 )
+            }
+        }
+
+        if (!primaryAppRatio.isFullScreen && !dualPaneManager.hasPrimaryFragment()) {
+            val activePkg = primaryAppPkg
+            val record = activePkg?.let { pkg -> app.packageStore.getAll().firstOrNull { it.packageName == pkg } }
+            if (record != null) {
+                app.runtime.prepareEmbeddedLaunchIntent(record)
+                    .onSuccess { shadowIntent ->
+                        dualPaneManager.launchFirstApp(shadowIntent, primaryAppSide, primaryAppRatio)
+                    }
             }
         }
 
@@ -545,12 +694,11 @@ class MainActivity : AppCompatActivity() {
             primaryAppSide.id,
             secondaryAppPkg.orEmpty(),
         )
-        splitEmbeddingManager.applyConfig(
-            WorkspaceSplitConfig(
-                primaryAppRatio = primaryAppRatio,
-                primaryAppSide = primaryAppSide,
-                twoAppsActive = secondaryAppPkg != null,
-            ),
+        dualPaneManager.updateLayout(
+            side = primaryAppSide,
+            ratio = primaryAppRatio,
+            hasPrimaryApp = primaryAppPkg != null,
+            hasSecondaryApp = secondaryAppPkg != null,
         )
         sendBroadcast(
             Intent(WorkspaceOverlayState.ACTION_WORKSPACE_STATE_CHANGED).apply {

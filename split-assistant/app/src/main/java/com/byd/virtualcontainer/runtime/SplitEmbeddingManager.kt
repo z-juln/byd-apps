@@ -1,9 +1,13 @@
 package com.byd.virtualcontainer.runtime
 
 import android.app.Activity
+import android.app.ActivityOptions
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Color
+import android.os.Bundle
+import androidx.window.WindowSdkExtensions
+import androidx.window.embedding.ActivityEmbeddingController
 import androidx.window.embedding.DividerAttributes
 import androidx.window.embedding.RuleController
 import androidx.window.embedding.SplitAttributes
@@ -12,6 +16,7 @@ import androidx.window.embedding.SplitInfo
 import androidx.window.embedding.SplitPairFilter
 import androidx.window.embedding.SplitPairRule
 import androidx.window.embedding.SplitRule
+import androidx.window.embedding.setLaunchingActivityStack
 import com.byd.virtualcontainer.model.SplitSide
 import com.byd.virtualcontainer.model.WorkspaceRatio
 import com.byd.virtualcontainer.ui.MainActivity
@@ -26,6 +31,9 @@ data class WorkspaceSplitConfig(
 class SplitEmbeddingManager(private val context: Context) {
     private val splitController: SplitController by lazy { SplitController.getInstance(context) }
     private val ruleController: RuleController by lazy { RuleController.getInstance(context) }
+    private val embeddingController: ActivityEmbeddingController by lazy {
+        ActivityEmbeddingController.getInstance(context)
+    }
 
     @Volatile
     private var currentConfig: WorkspaceSplitConfig = WorkspaceSplitConfig()
@@ -54,8 +62,7 @@ class SplitEmbeddingManager(private val context: Context) {
         }
         runCatching {
             ruleController.clearRules()
-            val filters = buildPairFilters()
-            val pairRule = SplitPairRule.Builder(filters)
+            val pairRule = SplitPairRule.Builder(buildMainWithGuestFilters())
                 .setDefaultSplitAttributes(buildSplitAttributes(currentConfig))
                 .setMinWidthDp(0)
                 .setMinSmallestWidthDp(0)
@@ -77,7 +84,9 @@ class SplitEmbeddingManager(private val context: Context) {
         if (!isSupported()) {
             return
         }
-        installRulesIfNeeded()
+        if (!config.twoAppsActive) {
+            installRulesIfNeeded()
+        }
         val targetAttrs = buildSplitAttributes(config)
         activeSplits.forEach { splitInfo ->
             runCatching {
@@ -86,23 +95,38 @@ class SplitEmbeddingManager(private val context: Context) {
         }
     }
 
-    private fun buildPairFilters(): Set<SplitPairFilter> {
+    fun setPairRulesEnabled(enabled: Boolean) {
+        if (!isSupported()) return
+        runCatching {
+            if (enabled) {
+                rulesInstalled = false
+                installRulesIfNeeded()
+            } else {
+                ruleController.clearRules()
+                rulesInstalled = false
+            }
+        }
+    }
+
+    private fun buildMainWithGuestFilters(): Set<SplitPairFilter> {
         val pkg = context.packageName
         val mainComponent = ComponentName(pkg, MainActivity::class.java.name)
-        val proxySlots = (0 until 10).flatMap { index ->
-            listOf(
-                ComponentName(pkg, "top.niunaijun.blackbox.proxy.ProxyActivity\$P$index"),
-                ComponentName(pkg, "top.niunaijun.blackbox.proxy.TransparentProxyActivity\$P$index"),
-            )
-        }
         val filters = LinkedHashSet<SplitPairFilter>()
-        for (slot in proxySlots) {
-            filters.add(SplitPairFilter(mainComponent, slot, null))
-        }
-        for (primary in proxySlots) {
-            for (secondary in proxySlots) {
-                filters.add(SplitPairFilter(primary, secondary, null))
-            }
+        for (index in 0 until 10) {
+            filters.add(
+                SplitPairFilter(
+                    mainComponent,
+                    ComponentName(pkg, "top.niunaijun.blackbox.proxy.ProxyActivity\$P$index"),
+                    null,
+                ),
+            )
+            filters.add(
+                SplitPairFilter(
+                    mainComponent,
+                    ComponentName(pkg, "top.niunaijun.blackbox.proxy.TransparentProxyActivity\$P$index"),
+                    null,
+                ),
+            )
         }
         return filters
     }
@@ -114,28 +138,16 @@ class SplitEmbeddingManager(private val context: Context) {
                 .build()
         }
 
+        // Secondary container ALWAYS hosts the first guest app (primaryAppPkg).
+        // Primary container hosts MainActivity (picker) or the second guest app (secondaryAppPkg).
         val appFraction = config.primaryAppRatio.fraction
-        val primaryContainerRatio: Float
-        val direction: SplitAttributes.LayoutDirection
-
-        if (config.twoAppsActive) {
-            // Primary container = first guest app; Secondary container = second guest app
-            primaryContainerRatio = appFraction
-            direction = if (config.primaryAppSide == SplitSide.LEFT) {
-                SplitAttributes.LayoutDirection.LEFT_TO_RIGHT
-            } else {
-                SplitAttributes.LayoutDirection.RIGHT_TO_LEFT
-            }
+        val primaryContainerRatio = (1f - appFraction).coerceIn(0.2f, 0.8f)
+        val direction = if (config.primaryAppSide == SplitSide.LEFT) {
+            // First guest app on LEFT -> primary container on RIGHT
+            SplitAttributes.LayoutDirection.RIGHT_TO_LEFT
         } else {
-            // Primary container = MainActivity (picker); Secondary container = guest app
-            primaryContainerRatio = (1f - appFraction).coerceIn(0.2f, 0.8f)
-            direction = if (config.primaryAppSide == SplitSide.LEFT) {
-                // Guest app on LEFT, picker on RIGHT -> primary on right
-                SplitAttributes.LayoutDirection.RIGHT_TO_LEFT
-            } else {
-                // Picker on LEFT, guest app on RIGHT -> primary on left
-                SplitAttributes.LayoutDirection.LEFT_TO_RIGHT
-            }
+            // First guest app on RIGHT -> primary container on LEFT
+            SplitAttributes.LayoutDirection.LEFT_TO_RIGHT
         }
 
         val builder = SplitAttributes.Builder()

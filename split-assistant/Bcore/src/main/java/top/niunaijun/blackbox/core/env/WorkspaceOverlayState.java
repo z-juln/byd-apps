@@ -15,6 +15,7 @@ public final class WorkspaceOverlayState {
     public static final String ACTION_WORKSPACE_CONTROL = "com.byd.virtualcontainer.ACTION_WORKSPACE_CONTROL";
     public static final String ACTION_WORKSPACE_STATE_CHANGED = "com.byd.virtualcontainer.ACTION_WORKSPACE_STATE_CHANGED";
     public static final String ACTION_LAUNCH_SECOND_APP = "com.byd.virtualcontainer.ACTION_LAUNCH_SECOND_APP";
+    public static final String ACTION_CLOSE_GUEST = "com.byd.virtualcontainer.ACTION_CLOSE_GUEST";
     public static final String ACTION_DRAG_PREVIEW = "com.byd.virtualcontainer.ACTION_DRAG_PREVIEW";
 
     public static final String EXTRA_COMMAND = "command";
