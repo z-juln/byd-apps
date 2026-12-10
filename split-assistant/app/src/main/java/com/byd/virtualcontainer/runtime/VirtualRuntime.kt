@@ -67,12 +67,16 @@ class BlackBoxRuntimeAdapter(
     }
 
     override fun install(packageRecord: VirtualPackageRecord): Result<Unit> {
+        if (packageRecord.packageName == context.packageName) {
+            return Result.failure(IllegalArgumentException("不能把分屏助手自己安装进容器"))
+        }
         if (status.state != RuntimeState.READY) {
             return Result.failure(IllegalStateException(status.detail))
         }
         return runCatching {
             val result = top.niunaijun.blackbox.BlackBoxCore.get()
                 .installPackageAsUser(File(packageRecord.apkPath), 0)
+            checkNotNull(result) { "虚拟安装失败：包服务无返回" }
             check(result.success) { result.msg ?: "虚拟安装失败" }
         }
     }
@@ -82,8 +86,15 @@ class BlackBoxRuntimeAdapter(
         profile: ContainerSizeProfile,
         splitEmbedded: Boolean,
     ): Result<Unit> {
+        if (packageRecord.packageName == context.packageName) {
+            return Result.failure(IllegalArgumentException("不能在容器里启动分屏助手自己"))
+        }
         if (status.state != RuntimeState.READY) {
             return Result.failure(IllegalStateException(status.detail))
+        }
+        if (!top.niunaijun.blackbox.BlackBoxCore.getBPackageManager().isServiceAvailable) {
+            val reason = top.niunaijun.blackbox.BlackBoxCore.getBPackageManager().unavailableReason()
+            return Result.failure(IllegalStateException("虚拟包服务不可用：$reason"))
         }
         return runCatching {
             ContainerWindowConfig.save(
@@ -101,14 +112,22 @@ class BlackBoxRuntimeAdapter(
     }
 
     override fun prepareEmbeddedLaunchIntent(packageRecord: VirtualPackageRecord): Result<Intent> {
+        if (packageRecord.packageName == context.packageName) {
+            return Result.failure(IllegalArgumentException("不能在容器里启动分屏助手自己"))
+        }
         if (status.state != RuntimeState.READY) {
             return Result.failure(IllegalStateException(status.detail))
+        }
+        if (!top.niunaijun.blackbox.BlackBoxCore.getBPackageManager().isServiceAvailable) {
+            val reason = top.niunaijun.blackbox.BlackBoxCore.getBPackageManager().unavailableReason()
+            return Result.failure(IllegalStateException("虚拟包服务不可用：$reason"))
         }
         return runCatching {
             ContainerWindowConfig.save(context, 0, 0, 0, 0, true)
             val intent = top.niunaijun.blackbox.BlackBoxCore.get()
                 .prepareLaunchApkIntent(packageRecord.packageName, 0)
             checkNotNull(intent) { "找不到可启动入口：${packageRecord.packageName}" }
+            intent
         }
     }
 

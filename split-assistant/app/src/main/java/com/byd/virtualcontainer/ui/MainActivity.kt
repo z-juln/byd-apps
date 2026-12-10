@@ -35,6 +35,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.byd.virtualcontainer.R
 import com.byd.virtualcontainer.VirtualContainerApplication
+import com.byd.virtualcontainer.diagnostics.Diagnostics
 import com.byd.virtualcontainer.model.AppWindowMemory
 import com.byd.virtualcontainer.model.ContainerSizeProfile
 import com.byd.virtualcontainer.model.SplitSide
@@ -266,7 +267,11 @@ class MainActivity : AppCompatActivity() {
             if (records.isEmpty()) return@launch
             withContext(Dispatchers.IO) {
                 records.forEach { record ->
-                    runCatching { app.runtime.install(record) }
+                    if (record.packageName == packageName) {
+                        app.apkRepository.remove(record)
+                    } else {
+                        runCatching { app.runtime.install(record) }
+                    }
                 }
             }
             if (!isFinishing && !isDestroyed) {
@@ -633,30 +638,45 @@ class MainActivity : AppCompatActivity() {
 
         persistOverlayStateOnly()
 
-        if (dualPaneManager.isSupported()) {
+        if (record.packageName == packageName) {
+            primaryAppPkg = null
+            clearLaunchLock()
+            showLaunchError(IllegalArgumentException("不能在容器里启动分屏助手自己"))
+            return
+        }
+
+        Diagnostics.breadcrumb(
+            "launch.first",
+            "pkg=${record.packageName} tfSupported=${dualPaneManager.isSupported()}",
+        )
+
+        if (!dualPaneManager.isSupported()) {
+            primaryAppPkg = null
+            clearLaunchLock()
+            showLaunchError(IllegalStateException("当前系统不支持分屏嵌入启动"))
+        } else {
+            Diagnostics.breadcrumb("launch.prepareIntent", record.packageName)
             app.runtime.prepareEmbeddedLaunchIntent(record)
                 .onSuccess { shadowIntent ->
+                    Diagnostics.breadcrumb(
+                        "launch.prepareIntent.ok",
+                        "component=${shadowIntent.component}",
+                    )
                     val ok = dualPaneManager.launchFirstApp(shadowIntent, primaryAppSide, primaryAppRatio)
                     if (!ok) {
+                        Diagnostics.breadcrumb("launch.first.tf.fail", record.packageName)
                         primaryAppPkg = null
                         clearLaunchLock()
                         showLaunchError(IllegalStateException("分屏容器启动失败，请重试"))
+                    } else {
+                        Diagnostics.breadcrumb("launch.first.tf.submitted", record.packageName)
+                        scheduleLaunchFailureCheck(record.packageName)
                     }
                     renderGrid()
                 }
                 .onFailure {
+                    Diagnostics.breadcrumb("launch.prepareIntent.fail", it.message ?: it.javaClass.simpleName)
                     primaryAppPkg = null
-                    clearLaunchLock()
-                    showLaunchError(it)
-                }
-        } else {
-            syncWorkspaceAndApplySplit()
-            app.runtime.launch(record, ContainerSizeProfile.phone(), splitEmbedded = false)
-                .onSuccess {
-                    clearLaunchLock()
-                    renderGrid()
-                }
-                .onFailure {
                     clearLaunchLock()
                     showLaunchError(it)
                 }
@@ -669,6 +689,11 @@ class MainActivity : AppCompatActivity() {
         val firstPkg = primaryAppPkg ?: return
         if (record.packageName == firstPkg) return
 
+        if (record.packageName == packageName) {
+            showLaunchError(IllegalArgumentException("不能在容器里启动分屏助手自己"))
+            return
+        }
+
         beginLaunchLock(record.packageName)
 
         secondaryAppPkg = record.packageName
@@ -679,16 +704,26 @@ class MainActivity : AppCompatActivity() {
 
         persistOverlayStateOnly()
 
+        Diagnostics.breadcrumb(
+            "launch.second",
+            "pkg=${record.packageName}",
+        )
+
         app.runtime.prepareEmbeddedLaunchIntent(record)
             .onSuccess { shadowIntent ->
                 val ok = dualPaneManager.launchSecondApp(shadowIntent, primaryAppSide, primaryAppRatio)
                 if (!ok) {
+                    Diagnostics.breadcrumb("launch.second.tf.fail", "fallback startActivity")
                     startActivity(shadowIntent)
                     clearLaunchLock()
+                } else {
+                    Diagnostics.breadcrumb("launch.second.tf.submitted", record.packageName)
+                    scheduleLaunchFailureCheck(record.packageName)
                 }
                 renderGrid()
             }
             .onFailure {
+                Diagnostics.breadcrumb("launch.second.prepare.fail", it.message ?: it.javaClass.simpleName)
                 secondaryAppPkg = null
                 dualPaneManager.allowGuestInOtherPane = false
                 clearLaunchLock()
@@ -871,6 +906,20 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun scheduleLaunchFailureCheck(packageName: String) {
+        gridApps.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            val failure = top.niunaijun.blackbox.fake.frameworks.VirtualServiceFailure.consume(this)
+                ?: return@postDelayed
+            Diagnostics.breadcrumb("launch.fail", "$packageName | $failure")
+            if (primaryAppPkg == packageName) primaryAppPkg = null
+            if (secondaryAppPkg == packageName) secondaryAppPkg = null
+            clearLaunchLock()
+            renderGrid()
+            showLaunchError(IllegalStateException("虚拟启动失败：$failure"))
+        }, 900)
+    }
+
     private fun showLaunchError(error: Throwable) {
         AlertDialog.Builder(this)
             .setTitle("虚拟启动不可用")
@@ -907,13 +956,21 @@ class MainActivity : AppCompatActivity() {
         val authorName = "z-juln"
         val authorUrl = "https://github.com/z-juln"
         val repoUrl = UpdateChecker.REPO_URL
+        val crashSummary = Diagnostics.lastCrashSummary(this)
+        val diagDir = Diagnostics.dir(this).absolutePath
         val rawText = """
-            应用名称：分屏助手
+            应用名称：分屏助手（诊断版）
             当前版本：v$versionName
             开发者：$authorName（个人开发，非比亚迪官方）
             开源地址：$repoUrl
-            
+
+            诊断目录：
+            $diagDir
+
+            最近崩溃：${crashSummary ?: "无"}
+
             说明：本工具用于在车机/平板等大屏设备上自由分屏运行应用，不收集任何用户数据。
+            闪退后请再打开本页 →「导出诊断包」，用文件管理从下载目录拷走 zip。
         """.trimIndent()
 
         val spannable = SpannableString(rawText)
@@ -939,13 +996,56 @@ class MainActivity : AppCompatActivity() {
             .setTitle("关于分屏助手")
             .setMessage(spannable)
             .setPositiveButton("检查更新") { _, _ -> checkForUpdates(versionName) }
-            .setNeutralButton("更新日志") { _, _ -> showChangelogDialog() }
+            .setNeutralButton("诊断…") { _, _ -> showDiagnosticsDialog() }
             .setNegativeButton("关闭", null)
             .show()
 
         dialog.findViewById<TextView>(android.R.id.message)?.apply {
             movementMethod = LinkMovementMethod.getInstance()
             setLinkTextColor(Color.parseColor("#60A5FA"))
+        }
+    }
+
+    private fun showDiagnosticsDialog() {
+        val crashSummary = Diagnostics.lastCrashSummary(this) ?: "无"
+        AlertDialog.Builder(this)
+            .setTitle("车机诊断")
+            .setMessage(
+                """
+                最近崩溃：
+                $crashSummary
+
+                用法：复现问题 → 再打开本应用 → 导出诊断包 → 拷走 Downloads 里的 zip。
+                """.trimIndent(),
+            )
+            .setPositiveButton("导出诊断包") { _, _ -> exportDiagnostics() }
+            .setNeutralButton("更新日志") { _, _ -> showChangelogDialog() }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun exportDiagnostics() {
+        Toast.makeText(this, "正在打包诊断文件…", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                Diagnostics.exportZip(this@MainActivity)
+            }
+            if (isFinishing || isDestroyed) return@launch
+            result
+                .onSuccess { pathMsg ->
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("诊断包已导出")
+                        .setMessage(pathMsg)
+                        .setPositiveButton("好的", null)
+                        .show()
+                }
+                .onFailure {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "导出失败：${it.message}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
         }
     }
 

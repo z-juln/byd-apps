@@ -37,6 +37,9 @@ class ApkImportRepository(
             require(parsed.all { it.packageInfo.packageName == packageName }) {
                 "所选 APK 不属于同一个应用"
             }
+            require(packageName != appContext.packageName) {
+                "不能把分屏助手自己导入容器"
+            }
 
             val appDirectory = File(root, packageName).apply {
                 deleteRecursively()

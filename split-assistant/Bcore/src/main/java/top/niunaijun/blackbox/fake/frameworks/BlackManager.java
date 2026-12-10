@@ -2,6 +2,8 @@ package top.niunaijun.blackbox.fake.frameworks;
 
 import android.os.IBinder;
 import android.os.IInterface;
+import android.os.SystemClock;
+import android.util.Log;
 
 import java.lang.reflect.ParameterizedType;
 
@@ -13,29 +15,81 @@ import top.niunaijun.blackbox.utils.Reflector;
  */
 public abstract class BlackManager<Service extends IInterface> {
     public static final String TAG = "BlackManager";
+    private static final int ACQUIRE_RETRIES = 5;
+    private static final long ACQUIRE_RETRY_DELAY_MS = 80L;
 
     private Service mService;
+    private String lastAcquireError = "not acquired";
 
     protected abstract String getServiceName();
 
+    public String getLastAcquireError() {
+        return lastAcquireError;
+    }
+
     public Service getService() {
-        if (mService != null && mService.asBinder().pingBinder() && mService.asBinder().isBinderAlive()) {
+        if (isAlive(mService)) {
             return mService;
         }
-        try {
-            mService = Reflector.on(getTClass().getName() + "$Stub").method("asInterface", IBinder.class)
-                    .call(BlackBoxCore.get().getService(getServiceName()));
-            mService.asBinder().linkToDeath(new IBinder.DeathRecipient() {
-                @Override
-                public void binderDied() {
-                    mService.asBinder().unlinkToDeath(this, 0);
-                    mService = null;
+        String lastError = "unknown";
+        for (int attempt = 1; attempt <= ACQUIRE_RETRIES; attempt++) {
+            try {
+                IBinder binder = BlackBoxCore.get().getService(getServiceName());
+                if (binder == null) {
+                    lastError = "binder null on attempt " + attempt;
+                } else if (!binder.isBinderAlive()) {
+                    lastError = "binder dead on attempt " + attempt;
+                } else {
+                    Service service = Reflector.on(getTClass().getName() + "$Stub")
+                            .method("asInterface", IBinder.class)
+                            .call(binder);
+                    if (service == null) {
+                        lastError = "asInterface returned null on attempt " + attempt;
+                    } else {
+                        mService = service;
+                        try {
+                            mService.asBinder().linkToDeath(new IBinder.DeathRecipient() {
+                                @Override
+                                public void binderDied() {
+                                    try {
+                                        mService.asBinder().unlinkToDeath(this, 0);
+                                    } catch (Throwable ignored) {
+                                    }
+                                    mService = null;
+                                }
+                            }, 0);
+                        } catch (Throwable linkError) {
+                            lastError = "linkToDeath failed: " + linkError.getMessage();
+                        }
+                        if (isAlive(mService)) {
+                            lastAcquireError = null;
+                            return mService;
+                        }
+                        lastError = "service not alive after bind on attempt " + attempt;
+                    }
                 }
-            }, 0);
-            return getService();
-        } catch (Throwable e) {
-            e.printStackTrace();
-            return null;
+            } catch (Throwable e) {
+                lastError = e.getClass().getSimpleName() + ": " + e.getMessage() + " on attempt " + attempt;
+                Log.w(TAG, "getService " + getServiceName() + " failed", e);
+            }
+            if (attempt < ACQUIRE_RETRIES) {
+                SystemClock.sleep(ACQUIRE_RETRY_DELAY_MS);
+            }
+        }
+        mService = null;
+        lastAcquireError = lastError;
+        VirtualServiceFailure.record(getServiceName(), null, lastError);
+        return null;
+    }
+
+    private boolean isAlive(Service service) {
+        try {
+            return service != null
+                    && service.asBinder() != null
+                    && service.asBinder().pingBinder()
+                    && service.asBinder().isBinderAlive();
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 

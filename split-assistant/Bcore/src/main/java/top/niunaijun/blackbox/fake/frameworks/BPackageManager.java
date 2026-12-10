@@ -41,6 +41,27 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         return ServiceManager.PACKAGE_MANAGER;
     }
 
+    public boolean isServiceAvailable() {
+        return pm(null) != null;
+    }
+
+    public String unavailableReason() {
+        String err = getLastAcquireError();
+        return err == null ? "package_manager unavailable" : err;
+    }
+
+    private IBPackageManagerService pm(String packageName) {
+        IBPackageManagerService service = getService();
+        if (service == null) {
+            VirtualServiceFailure.record(
+                    ServiceManager.PACKAGE_MANAGER,
+                    packageName,
+                    unavailableReason()
+            );
+        }
+        return service;
+    }
+
     public Intent getLaunchIntentForPackage(String packageName, int userId) {
         Intent intentToResolve = new Intent(Intent.ACTION_MAIN);
         intentToResolve.addCategory(Intent.CATEGORY_INFO);
@@ -50,9 +71,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
                 intentToResolve.resolveTypeIfNeeded(BlackBoxCore.getContext().getContentResolver()),
                 userId);
 
-        // Otherwise, try to find a main launcher activity.
         if (ris == null || ris.size() <= 0) {
-            // reuse the intent instance
             intentToResolve.removeCategory(Intent.CATEGORY_INFO);
             intentToResolve.addCategory(Intent.CATEGORY_LAUNCHER);
             intentToResolve.setPackage(packageName);
@@ -73,7 +92,9 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public ResolveInfo resolveService(Intent intent, int flags, String resolvedType, int userId) {
         try {
-            return getService().resolveService(intent, flags, resolvedType, userId);
+            IBPackageManagerService service = pm(intent == null ? null : intent.getPackage());
+            if (service == null) return null;
+            return service.resolveService(intent, flags, resolvedType, userId);
         } catch (RemoteException e) {
             crash(e);
         }
@@ -82,7 +103,9 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public ResolveInfo resolveActivity(Intent intent, int flags, String resolvedType, int userId) {
         try {
-            return getService().resolveActivity(intent, flags, resolvedType, userId);
+            IBPackageManagerService service = pm(intent == null ? null : intent.getPackage());
+            if (service == null) return null;
+            return service.resolveActivity(intent, flags, resolvedType, userId);
         } catch (RemoteException e) {
             crash(e);
         }
@@ -91,7 +114,9 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public ProviderInfo resolveContentProvider(String authority, int flags, int userId) {
         try {
-            return getService().resolveContentProvider(authority, flags, userId);
+            IBPackageManagerService service = pm(authority);
+            if (service == null) return null;
+            return service.resolveContentProvider(authority, flags, userId);
         } catch (RemoteException e) {
             crash(e);
         }
@@ -100,7 +125,9 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public ResolveInfo resolveIntent(Intent intent, String resolvedType, int flags, int userId) {
         try {
-            return getService().resolveIntent(intent, resolvedType, flags, userId);
+            IBPackageManagerService service = pm(intent == null ? null : intent.getPackage());
+            if (service == null) return null;
+            return service.resolveIntent(intent, resolvedType, flags, userId);
         } catch (RemoteException e) {
             crash(e);
         }
@@ -109,7 +136,9 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public ApplicationInfo getApplicationInfo(String packageName, int flags, int userId) {
         try {
-            return getService().getApplicationInfo(packageName, flags, userId);
+            IBPackageManagerService service = pm(packageName);
+            if (service == null) return null;
+            return service.getApplicationInfo(packageName, flags, userId);
         } catch (RemoteException e) {
             crash(e);
         }
@@ -118,7 +147,9 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public PackageInfo getPackageInfo(String packageName, int flags, int userId) {
         try {
-            return getService().getPackageInfo(packageName, flags, userId);
+            IBPackageManagerService service = pm(packageName);
+            if (service == null) return null;
+            return service.getPackageInfo(packageName, flags, userId);
         } catch (RemoteException e) {
             crash(e);
         }
@@ -127,7 +158,9 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public ServiceInfo getServiceInfo(ComponentName component, int flags, int userId) {
         try {
-            return getService().getServiceInfo(component, flags, userId);
+            IBPackageManagerService service = pm(component == null ? null : component.getPackageName());
+            if (service == null) return null;
+            return service.getServiceInfo(component, flags, userId);
         } catch (RemoteException e) {
             crash(e);
         }
@@ -136,7 +169,9 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public ActivityInfo getReceiverInfo(ComponentName componentName, int flags, int userId) {
         try {
-            return getService().getReceiverInfo(componentName, flags, userId);
+            IBPackageManagerService service = pm(componentName == null ? null : componentName.getPackageName());
+            if (service == null) return null;
+            return service.getReceiverInfo(componentName, flags, userId);
         } catch (RemoteException e) {
             crash(e);
         }
@@ -145,7 +180,9 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public ActivityInfo getActivityInfo(ComponentName component, int flags, int userId) {
         try {
-            return getService().getActivityInfo(component, flags, userId);
+            IBPackageManagerService service = pm(component == null ? null : component.getPackageName());
+            if (service == null) return null;
+            return service.getActivityInfo(component, flags, userId);
         } catch (RemoteException e) {
             crash(e);
         }
@@ -154,7 +191,9 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public ProviderInfo getProviderInfo(ComponentName component, int flags, int userId) {
         try {
-            return getService().getProviderInfo(component, flags, userId);
+            IBPackageManagerService service = pm(component == null ? null : component.getPackageName());
+            if (service == null) return null;
+            return service.getProviderInfo(component, flags, userId);
         } catch (RemoteException e) {
             crash(e);
         }
@@ -163,43 +202,59 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public List<ResolveInfo> queryIntentActivities(Intent intent, int flags, String resolvedType, int userId) {
         try {
-            return getService().queryIntentActivities(intent, flags, resolvedType, userId);
+            IBPackageManagerService service = pm(intent == null ? null : intent.getPackage());
+            if (service == null) return Collections.emptyList();
+            List<ResolveInfo> result = service.queryIntentActivities(intent, flags, resolvedType, userId);
+            return result == null ? Collections.emptyList() : result;
         } catch (RemoteException e) {
             crash(e);
         }
-        return null;
+        return Collections.emptyList();
     }
 
     public List<ResolveInfo> queryBroadcastReceivers(Intent intent, int flags, String resolvedType, int userId) {
         try {
-            return getService().queryBroadcastReceivers(intent, flags, resolvedType, userId);
+            IBPackageManagerService service = pm(intent == null ? null : intent.getPackage());
+            if (service == null) return Collections.emptyList();
+            List<ResolveInfo> result = service.queryBroadcastReceivers(intent, flags, resolvedType, userId);
+            return result == null ? Collections.emptyList() : result;
         } catch (RemoteException e) {
             crash(e);
         }
-        return null;
+        return Collections.emptyList();
     }
 
     public List<ProviderInfo> queryContentProviders(String processName, int uid, int flags, int userId) {
         try {
-            return getService().queryContentProviders(processName, uid, flags, userId);
+            IBPackageManagerService service = pm(processName);
+            if (service == null) return Collections.emptyList();
+            List<ProviderInfo> result = service.queryContentProviders(processName, uid, flags, userId);
+            return result == null ? Collections.emptyList() : result;
         } catch (RemoteException e) {
             crash(e);
         }
-        return null;
+        return Collections.emptyList();
     }
 
     public InstallResult installPackageAsUser(String file, InstallOption option, int userId) {
         try {
-            return getService().installPackageAsUser(file, option, userId);
+            IBPackageManagerService service = pm(file);
+            if (service == null) {
+                return new InstallResult().installError("虚拟包服务不可用：" + unavailableReason());
+            }
+            return service.installPackageAsUser(file, option, userId);
         } catch (RemoteException e) {
             crash(e);
         }
-        return null;
+        return new InstallResult().installError("虚拟安装失败");
     }
 
     public List<ApplicationInfo> getInstalledApplications(int flags, int userId) {
         try {
-            return getService().getInstalledApplications(flags, userId);
+            IBPackageManagerService service = pm(null);
+            if (service == null) return Collections.emptyList();
+            List<ApplicationInfo> result = service.getInstalledApplications(flags, userId);
+            return result == null ? Collections.emptyList() : result;
         } catch (RemoteException e) {
             e.printStackTrace();
         }
@@ -208,7 +263,10 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public List<PackageInfo> getInstalledPackages(int flags, int userId) {
         try {
-            return getService().getInstalledPackages(flags, userId);
+            IBPackageManagerService service = pm(null);
+            if (service == null) return Collections.emptyList();
+            List<PackageInfo> result = service.getInstalledPackages(flags, userId);
+            return result == null ? Collections.emptyList() : result;
         } catch (RemoteException e) {
             e.printStackTrace();
         }
@@ -217,7 +275,9 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public void clearPackage(String packageName, int userId) {
         try {
-            getService().clearPackage(packageName, userId);
+            IBPackageManagerService service = pm(packageName);
+            if (service == null) return;
+            service.clearPackage(packageName, userId);
         } catch (RemoteException e) {
             e.printStackTrace();
         }
@@ -225,7 +285,9 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public void stopPackage(String packageName, int userId) {
         try {
-            getService().stopPackage(packageName, userId);
+            IBPackageManagerService service = pm(packageName);
+            if (service == null) return;
+            service.stopPackage(packageName, userId);
         } catch (RemoteException e) {
             e.printStackTrace();
         }
@@ -233,7 +295,9 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public void uninstallPackageAsUser(String packageName, int userId) {
         try {
-            getService().uninstallPackageAsUser(packageName, userId);
+            IBPackageManagerService service = pm(packageName);
+            if (service == null) return;
+            service.uninstallPackageAsUser(packageName, userId);
         } catch (RemoteException e) {
             e.printStackTrace();
         }
@@ -241,7 +305,9 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public void uninstallPackage(String packageName) {
         try {
-            getService().uninstallPackage(packageName);
+            IBPackageManagerService service = pm(packageName);
+            if (service == null) return;
+            service.uninstallPackage(packageName);
         } catch (RemoteException e) {
             e.printStackTrace();
         }
@@ -249,7 +315,9 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public boolean isInstalled(String packageName, int userId) {
         try {
-            return getService().isInstalled(packageName, userId);
+            IBPackageManagerService service = pm(packageName);
+            if (service == null) return false;
+            return service.isInstalled(packageName, userId);
         } catch (RemoteException e) {
             e.printStackTrace();
         }
@@ -258,7 +326,10 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public List<InstalledPackage> getInstalledPackagesAsUser(int userId) {
         try {
-            return getService().getInstalledPackagesAsUser(userId);
+            IBPackageManagerService service = pm(null);
+            if (service == null) return Collections.emptyList();
+            List<InstalledPackage> result = service.getInstalledPackagesAsUser(userId);
+            return result == null ? Collections.emptyList() : result;
         } catch (RemoteException e) {
             e.printStackTrace();
         }
@@ -267,7 +338,10 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public String[] getPackagesForUid(int uid) {
         try {
-            return getService().getPackagesForUid(uid, BActivityThread.getUserId());
+            IBPackageManagerService service = pm(null);
+            if (service == null) return new String[]{};
+            String[] result = service.getPackagesForUid(uid, BActivityThread.getUserId());
+            return result == null ? new String[]{} : result;
         } catch (RemoteException e) {
             e.printStackTrace();
         }

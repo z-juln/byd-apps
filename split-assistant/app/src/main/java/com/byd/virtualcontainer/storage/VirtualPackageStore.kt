@@ -6,6 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class VirtualPackageStore(context: Context) {
+    private val hostPackageName = context.packageName
     private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 
     fun getAll(): List<VirtualPackageRecord> {
@@ -24,7 +25,7 @@ class VirtualPackageStore(context: Context) {
                         }
                     }
                 } ?: item.optString("apkPath").takeIf { it.isNotBlank() }?.let(::listOf).orEmpty()
-                if (packageName.isBlank() || paths.isEmpty()) continue
+                if (packageName.isBlank() || paths.isEmpty() || packageName == hostPackageName) continue
                 add(
                     VirtualPackageRecord(
                         packageName = packageName,

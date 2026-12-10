@@ -11,8 +11,8 @@ android {
         applicationId = "com.byd.splitassistant"
         minSdk = 29
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.0.2"
+        versionCode = 4
+        versionName = "0.0.3-diag"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

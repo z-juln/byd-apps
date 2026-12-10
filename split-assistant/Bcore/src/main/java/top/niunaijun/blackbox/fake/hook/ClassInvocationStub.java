@@ -8,6 +8,7 @@ import java.lang.reflect.Proxy;
 import java.util.HashMap;
 import java.util.Map;
 
+import top.niunaijun.blackbox.fake.frameworks.VirtualServiceFailure;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
 
 /**
@@ -113,12 +114,36 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
             }
         }
 
-        Object result = methodHook.beforeHook(mBase, method, args);
-        if (result != null) {
+        try {
+            Object result = methodHook.beforeHook(mBase, method, args);
+            if (result != null) {
+                return result;
+            }
+            result = methodHook.hook(mBase, method, args);
+            result = methodHook.afterHook(result);
             return result;
+        } catch (Throwable t) {
+            VirtualServiceFailure.record(
+                    method.getDeclaringClass().getSimpleName() + "." + method.getName(),
+                    args != null && args.length > 0 && args[0] instanceof String ? (String) args[0] : null,
+                    t.getClass().getSimpleName() + ": " + t.getMessage()
+            );
+            return defaultValue(method.getReturnType());
         }
-        result = methodHook.hook(mBase, method, args);
-        result = methodHook.afterHook(result);
-        return result;
+    }
+
+    private static Object defaultValue(Class<?> type) {
+        if (type == null || !type.isPrimitive()) {
+            return null;
+        }
+        if (type == boolean.class) return false;
+        if (type == byte.class) return (byte) 0;
+        if (type == short.class) return (short) 0;
+        if (type == int.class) return 0;
+        if (type == long.class) return 0L;
+        if (type == float.class) return 0f;
+        if (type == double.class) return 0d;
+        if (type == char.class) return (char) 0;
+        return null;
     }
 }

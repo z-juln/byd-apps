@@ -15,6 +15,7 @@ import android.window.TaskFragmentOrganizer
 import android.window.TaskFragmentTransaction
 import android.window.WindowContainerToken
 import android.window.WindowContainerTransaction
+import com.byd.virtualcontainer.diagnostics.Diagnostics
 import com.byd.virtualcontainer.model.SplitSide
 import com.byd.virtualcontainer.model.WorkspaceRatio
 import java.util.concurrent.ConcurrentHashMap
@@ -244,7 +245,12 @@ class DualPaneTaskFragmentManager(
                 setFragmentBounds(setupWct, primaryToken, primaryRect)
             }
             runCatching { setupWct.clearAdjacentTaskFragments(primaryToken) }
+            Diagnostics.breadcrumb(
+                "tf.setup",
+                "side=$side ratio=$ratio needCreatePrimary=$needCreatePrimary needCreateOther=$needCreateOther",
+            )
             applyWct(org, setupWct)
+            Diagnostics.breadcrumb("tf.applyWct", "phase=setup ok")
             lastFragmentCreateUptimeMs = SystemClock.uptimeMillis()
 
             // Phase 2: start guest strictly inside the primary pane.
@@ -253,7 +259,12 @@ class DualPaneTaskFragmentManager(
             }
             val launchWct = WindowContainerTransaction()
             launchWct.startActivityInTaskFragment(primaryToken, ownerToken, cleanIntent, null)
+            Diagnostics.breadcrumb(
+                "tf.startInTF",
+                "component=${cleanIntent.component} primary=$primaryToken",
+            )
             applyWct(org, launchWct)
+            Diagnostics.breadcrumb("tf.applyWct", "phase=launch ok")
 
             hostActivity.window.decorView.postDelayed({
                 if (pendingFirstPlacement) {
@@ -268,6 +279,7 @@ class DualPaneTaskFragmentManager(
             true
         }.onFailure {
             pendingFirstPlacement = false
+            Diagnostics.breadcrumb("tf.launchFirstApp.fail", it.message ?: it.javaClass.simpleName)
             Log.e(TAG, "launchFirstApp failed", it)
         }.getOrDefault(false)
     }
@@ -497,6 +509,7 @@ class DualPaneTaskFragmentManager(
             // otherwise AOSP adjacent routing still redirects the new activity into primaryToken.
             val clearWct = WindowContainerTransaction()
             clearWct.clearAdjacentTaskFragments(primaryToken)
+            Diagnostics.breadcrumb("tf.launchSecond.clearAdjacent", "ok")
             applyWct(org, clearWct)
 
             val cleanIntent = Intent(shadowIntent).apply {
@@ -504,7 +517,12 @@ class DualPaneTaskFragmentManager(
             }
             val launchWct = WindowContainerTransaction()
             launchWct.startActivityInTaskFragment(otherToken, ownerToken, cleanIntent, null)
+            Diagnostics.breadcrumb(
+                "tf.startInTF.second",
+                "component=${cleanIntent.component} other=$otherToken",
+            )
             applyWct(org, launchWct)
+            Diagnostics.breadcrumb("tf.launchSecond.submitted", "ok")
 
             // Safety: if onTransactionReady doesn't fire a reparent, restore adjacent after a short delay
             hostActivity.window.decorView.postDelayed({
@@ -779,6 +797,7 @@ class DualPaneTaskFragmentManager(
             }.recoverCatching {
                 org.applyTransaction(wct)
             }.onFailure {
+                Diagnostics.breadcrumb("tf.applyWct.fail", it.message ?: it.javaClass.simpleName)
                 Log.e(TAG, "applyWct failed", it)
                 throw it
             }
