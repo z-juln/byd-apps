@@ -243,8 +243,38 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
         // reader
         synchronized (mPackages) {
-            return mComponentResolver.queryActivities(intent, resolvedType, flags, userId);
+            return filterDisabledActivities(
+                    mComponentResolver.queryActivities(intent, resolvedType, flags, userId),
+                    flags);
         }
+    }
+
+    /**
+     * Implicit queries must skip disabled activities and aliases, matching the system
+     * package manager. Launch uses the first match, so a disabled launcher listed first
+     * would otherwise become the entry point.
+     */
+    private List<ResolveInfo> filterDisabledActivities(List<ResolveInfo> source, int flags) {
+        if (source == null || source.isEmpty()) {
+            return source;
+        }
+        if ((flags & PackageManager.MATCH_DISABLED_COMPONENTS) != 0) {
+            return source;
+        }
+        List<ResolveInfo> filtered = new ArrayList<>(source.size());
+        for (ResolveInfo info : source) {
+            if (info == null || info.activityInfo == null) {
+                continue;
+            }
+            if (!info.activityInfo.enabled) {
+                continue;
+            }
+            if (info.activityInfo.applicationInfo != null && !info.activityInfo.applicationInfo.enabled) {
+                continue;
+            }
+            filtered.add(info);
+        }
+        return filtered;
     }
 
     @Override
@@ -462,7 +492,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                         result = new ArrayList<>();
                     }
                 }
-                return result;
+                return filterDisabledActivities(result, flags);
             }
         }
         return Collections.emptyList();

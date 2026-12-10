@@ -93,6 +93,14 @@ public class BActivityThread extends IBActivityThread.Stub {
     private static BActivityThread sBActivityThread;
     private AppBindData mBoundApplication;
     private Application mInitialApplication;
+    private static Context sGuestContext;
+
+    public static Context getGuestContext() {
+        if (currentActivityThread().mInitialApplication != null) {
+            return currentActivityThread().mInitialApplication;
+        }
+        return sGuestContext;
+    }
     private AppConfig mAppConfig;
     private final List<ProviderInfo> mProviders = new ArrayList<>();
     private final Handler mH = BlackBoxCore.get().getHandler();
@@ -336,6 +344,7 @@ public class BActivityThread extends IBActivityThread.Stub {
 
         ensureReadOnlyCodePaths(applicationInfo);
         Context packageContext = createPackageContext(applicationInfo);
+        sGuestContext = packageContext;
         Object loadedApk = BRContextImpl.get(packageContext).mPackageInfo();
         BRLoadedApk.get(loadedApk)._set_mSecurityViolation(false);
         // fix applicationInfo

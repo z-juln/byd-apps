@@ -84,6 +84,30 @@ public class IActivityClientProxy extends ClassInvocationStub {
         }
     }
 
+    @ProxyMethod("getTaskForActivity")
+    public static class GetTaskForActivity extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            Object result = method.invoke(who, args);
+            if (args == null || args.length < 2 || !(args[0] instanceof IBinder) || !(args[1] instanceof Boolean)) {
+                return result;
+            }
+            boolean onlyRoot = (Boolean) args[1];
+            if (!onlyRoot) {
+                return result;
+            }
+            if (result instanceof Integer && (Integer) result >= 0) {
+                return result;
+            }
+            IBinder token = (IBinder) args[0];
+            if (!BActivityManager.get().isVirtualTaskRoot(token)) {
+                return result;
+            }
+            Object taskId = method.invoke(who, new Object[]{token, false});
+            return taskId;
+        }
+    }
+
     @ProxyMethod("activityResumed")
     public static class ActivityResumed extends MethodHook {
         @Override

@@ -218,6 +218,15 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
         }
     }
 
+    public boolean isVirtualTaskRoot(IBinder token) {
+        try {
+            return getService().isVirtualTaskRoot(token);
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return false;
+    }
+
     public void onFinishActivity(IBinder token) {
         try {
             getService().onFinishActivity(token);

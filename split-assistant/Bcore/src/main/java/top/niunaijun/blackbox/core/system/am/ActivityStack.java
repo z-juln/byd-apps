@@ -514,6 +514,40 @@ public class ActivityStack {
         }
     }
 
+    public boolean isVirtualTaskRoot(int userId, IBinder token) {
+        synchronized (mTasks) {
+            synchronizeTasks();
+            ActivityRecord activityRecord = findActivityRecordByToken(userId, token);
+            if (activityRecord == null && token != null) {
+                for (TaskRecord next : mTasks.values()) {
+                    if (userId != next.userId) {
+                        continue;
+                    }
+                    for (ActivityRecord activity : next.activities) {
+                        if (token.equals(activity.token)) {
+                            activityRecord = activity;
+                            break;
+                        }
+                    }
+                    if (activityRecord != null) {
+                        break;
+                    }
+                }
+            }
+            if (activityRecord == null || activityRecord.task == null) {
+                return false;
+            }
+            for (ActivityRecord activity : activityRecord.task.activities) {
+                if (activity.finished) {
+                    continue;
+                }
+                return activity == activityRecord
+                        || (activity.token != null && activity.token.equals(activityRecord.token));
+            }
+            return false;
+        }
+    }
+
     public void onFinishActivity(int userId, IBinder token) {
         synchronized (mTasks) {
             synchronizeTasks();

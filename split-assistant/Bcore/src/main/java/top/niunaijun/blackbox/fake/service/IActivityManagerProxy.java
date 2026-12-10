@@ -152,6 +152,8 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                         AppConfig appConfig = BlackBoxCore.getBActivityManager().initProcess(providerInfo.packageName, providerInfo.processName, BActivityThread.getUserId());
                         if (appConfig.bpid != BActivityThread.getAppPid()) {
                             providerBinder = BlackBoxCore.getBActivityManager().acquireContentProviderClient(providerInfo);
+                        } else {
+                            providerBinder = findLocalProvider(providerInfo);
                         }
                         args[authIndex] = ProxyManifest.getProxyAuthorities(appConfig.bpid);
                         args[getUserIndex()] = BlackBoxCore.getHostUserId();
@@ -160,6 +162,9 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                         return null;
 
                     content = method.invoke(who, args);
+                    if (content == null) {
+                        return null;
+                    }
                     Reflector.with(content)
                             .field("info")
                             .set(providerInfo);
@@ -173,6 +178,101 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             return method.invoke(who, args);
         }
 
+        private IBinder findLocalProvider(ProviderInfo providerInfo) {
+            if (providerInfo == null || providerInfo.authority == null) {
+                return null;
+            }
+            IBinder found = lookupLocalProvider(providerInfo.authority);
+            if (found != null) {
+                return found;
+            }
+            return createLocalProvider(providerInfo);
+        }
+
+        private static final java.util.Map<String, android.content.ContentProvider> sLocalProviders = new java.util.concurrent.ConcurrentHashMap<>();
+
+        private IBinder createLocalProvider(ProviderInfo providerInfo) {
+            try {
+                android.content.ContentProvider existing = sLocalProviders.get(providerInfo.authority);
+                if (existing != null) {
+                    return providerBinder(existing);
+                }
+                android.content.Context application = BActivityThread.getGuestContext();
+                if (application == null || providerInfo.name == null) {
+                    return null;
+                }
+                Object instance = application.getClassLoader().loadClass(providerInfo.name).getDeclaredConstructor().newInstance();
+                if (!(instance instanceof android.content.ContentProvider)) {
+                    return null;
+                }
+                android.content.ContentProvider provider = (android.content.ContentProvider) instance;
+                provider.attachInfo(application, providerInfo);
+                sLocalProviders.put(providerInfo.authority, provider);
+                return providerBinder(provider);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
+        private IBinder providerBinder(android.content.ContentProvider provider) throws Exception {
+            java.lang.reflect.Method method = android.content.ContentProvider.class.getDeclaredMethod("getIContentProvider");
+            method.setAccessible(true);
+            Object transport = method.invoke(provider);
+            if (transport instanceof IInterface) {
+                return ((IInterface) transport).asBinder();
+            }
+            return null;
+        }
+
+        private IBinder lookupLocalProvider(String authority) {
+            try {
+                Object thread = BlackBoxCore.mainThread();
+                java.lang.reflect.Field mapField = thread.getClass().getDeclaredField("mProviderMap");
+                mapField.setAccessible(true);
+                Object map = mapField.get(thread);
+                if (!(map instanceof java.util.Map)) {
+                    return null;
+                }
+                String[] wanted = authority.split(";");
+                synchronized (map) {
+                    for (Object record : ((java.util.Map<?, ?>) map).values()) {
+                        if (record == null) {
+                            continue;
+                        }
+                        java.lang.reflect.Field namesField = record.getClass().getDeclaredField("mNames");
+                        namesField.setAccessible(true);
+                        Object names = namesField.get(record);
+                        if (!(names instanceof String[])) {
+                            continue;
+                        }
+                        boolean match = false;
+                        for (String name : (String[]) names) {
+                            for (String auth : wanted) {
+                                if (auth.equals(name)) {
+                                    match = true;
+                                    break;
+                                }
+                            }
+                            if (match) {
+                                break;
+                            }
+                        }
+                        if (!match) {
+                            continue;
+                        }
+                        java.lang.reflect.Field providerField = record.getClass().getDeclaredField("mProvider");
+                        providerField.setAccessible(true);
+                        Object provider = providerField.get(record);
+                        if (provider instanceof IInterface) {
+                            return ((IInterface) provider).asBinder();
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            return null;
+        }
+
         private int getAuthIndex() {
             // 10.0
             if (BuildCompat.isQ()) {
@@ -184,6 +284,35 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         private int getUserIndex() {
             return getAuthIndex() + 1;
+        }
+    }
+
+    @ProxyMethod("refContentProvider")
+    public static class RefContentProvider extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args != null && args.length > 0 && args[0] == null) {
+                Class<?> result = method.getReturnType();
+                if (result == boolean.class || result == Boolean.class) {
+                    return true;
+                }
+                if (result == int.class || result == Integer.class) {
+                    return 1;
+                }
+                return null;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("removeContentProvider")
+    public static class RemoveContentProvider extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args != null && args.length > 0 && args[0] == null) {
+                return null;
+            }
+            return method.invoke(who, args);
         }
     }
 

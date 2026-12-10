@@ -46,6 +46,7 @@ interface IBActivityManagerService {
     void onActivityResumed(IBinder token);
     void onActivityDestroyed(IBinder token);
     void onFinishActivity(IBinder token);
+    boolean isVirtualTaskRoot(IBinder token);
 
     RunningAppProcessInfo getRunningAppProcesses(String callerPackage, int userId);
     RunningServiceInfo getRunningServices(String callerPackage, int userId);

@@ -152,6 +152,19 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
 
     @Override
+    public boolean isVirtualTaskRoot(IBinder token) throws RemoteException {
+        int callingPid = Binder.getCallingPid();
+        ProcessRecord process = BProcessManagerService.get().findProcessByPid(callingPid);
+        if (process == null) {
+            return false;
+        }
+        UserSpace userSpace = getOrCreateSpaceLocked(process.userId);
+        synchronized (userSpace.mStack) {
+            return userSpace.mStack.isVirtualTaskRoot(process.userId, token);
+        }
+    }
+
+    @Override
     public void onFinishActivity(IBinder token) throws RemoteException {
         int callingPid = Binder.getCallingPid();
         ProcessRecord process = BProcessManagerService.get().findProcessByPid(callingPid);
