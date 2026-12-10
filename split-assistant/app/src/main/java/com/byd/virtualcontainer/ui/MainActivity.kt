@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.util.DisplayMetrics
 import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -258,6 +259,9 @@ class MainActivity : AppCompatActivity() {
             handle.visibility = View.GONE
             contentRoot.addView(handle)
         }
+        contentRoot.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            alignPickerHalfHandle()
+        }
 
         dualPaneManager = DualPaneTaskFragmentManager(this)
         dualPaneManager.register()
@@ -359,7 +363,7 @@ class MainActivity : AppCompatActivity() {
             clipChildren = false
             clipToPadding = false
             layoutParams = FrameLayout.LayoutParams(dp(24), dp(84)).apply {
-                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                gravity = Gravity.END or Gravity.TOP
             }
         }
         val dock = View(this).apply {
@@ -408,7 +412,7 @@ class MainActivity : AppCompatActivity() {
         val shift = if (onLeftEdge) -dp(7).toFloat() else dp(7).toFloat()
 
         (handle.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
-            lp.gravity = edgeGravity
+            lp.gravity = (if (onLeftEdge) Gravity.START else Gravity.END) or Gravity.TOP
             handle.layoutParams = lp
         }
         if (handle.childCount >= 2) {
@@ -430,6 +434,31 @@ class MainActivity : AppCompatActivity() {
         }
         handle.visibility = View.VISIBLE
         handle.bringToFront()
+        handle.post { alignPickerHalfHandle() }
+    }
+
+    /** Place the picker side handle on the same screen center used by guest side handles. */
+    private fun alignPickerHalfHandle() {
+        val handle = pickerHalfHandle ?: return
+        if (handle.visibility != View.VISIBLE) return
+        val parent = handle.parent as? View ?: return
+        if (parent.height <= 0) return
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealMetrics(metrics)
+        val screenHeight = metrics.heightPixels
+        if (screenHeight <= 0) return
+        val loc = IntArray(2)
+        parent.getLocationOnScreen(loc)
+        val lp = handle.layoutParams as? FrameLayout.LayoutParams ?: return
+        val height = if (lp.height > 0) lp.height else handle.height
+        if (height <= 0) return
+        val top = screenHeight / 2 - height / 2 - loc[1] - parent.paddingTop
+        val gravity = (lp.gravity and Gravity.HORIZONTAL_GRAVITY_MASK) or Gravity.TOP
+        if (lp.topMargin == top && lp.gravity == gravity) return
+        lp.gravity = gravity
+        lp.topMargin = top
+        handle.layoutParams = lp
     }
 
     private fun renderGrid() {

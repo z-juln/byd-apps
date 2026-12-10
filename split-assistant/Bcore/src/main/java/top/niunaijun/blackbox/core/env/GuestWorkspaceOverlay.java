@@ -179,11 +179,11 @@ public final class GuestWorkspaceOverlay {
             topMoveHandle = createTopMoveHandle(ctx);
 
             FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(dp(ctx, 40), dp(ctx, 128));
-            leftLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+            leftLp.gravity = Gravity.START | Gravity.TOP;
             rootOverlay.addView(leftResizeHandle, leftLp);
 
             FrameLayout.LayoutParams rightLp = new FrameLayout.LayoutParams(dp(ctx, 40), dp(ctx, 128));
-            rightLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+            rightLp.gravity = Gravity.END | Gravity.TOP;
             rootOverlay.addView(rightResizeHandle, rightLp);
 
             FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(dp(ctx, 136), dp(ctx, 32));
@@ -192,6 +192,7 @@ public final class GuestWorkspaceOverlay {
             rootOverlay.addView(topMoveHandle, topLp);
 
             rootOverlay.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                alignSideHandlesToScreen();
                 updateSystemGestureExclusion();
                 checkResponsiveRecreate();
             });
@@ -236,7 +237,54 @@ public final class GuestWorkspaceOverlay {
                 }
             }
             rootOverlay.bringToFront();
-            rootOverlay.post(this::updateSystemGestureExclusion);
+            rootOverlay.post(() -> {
+                alignSideHandlesToScreen();
+                updateSystemGestureExclusion();
+            });
+        }
+
+        /** Keep every side handle on the same screen center, even when this pane insets system bars. */
+        private void alignSideHandlesToScreen() {
+            if (rootOverlay == null || rootOverlay.getHeight() <= 0) {
+                return;
+            }
+            Activity activity = activityRef.get();
+            if (activity == null) {
+                return;
+            }
+            DisplayMetrics dm = new DisplayMetrics();
+            activity.getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+            int screenHeight = dm.heightPixels;
+            if (screenHeight <= 0) {
+                return;
+            }
+            int[] loc = new int[2];
+            rootOverlay.getLocationOnScreen(loc);
+            alignHandleToScreenCenter(leftResizeHandle, screenHeight, loc[1], rootOverlay.getPaddingTop());
+            alignHandleToScreenCenter(rightResizeHandle, screenHeight, loc[1], rootOverlay.getPaddingTop());
+        }
+
+        private void alignHandleToScreenCenter(View handle, int screenHeight, int parentScreenY, int parentPaddingTop) {
+            if (handle == null) {
+                return;
+            }
+            ViewGroup.LayoutParams raw = handle.getLayoutParams();
+            if (!(raw instanceof FrameLayout.LayoutParams)) {
+                return;
+            }
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
+            int height = lp.height > 0 ? lp.height : handle.getHeight();
+            if (height <= 0) {
+                return;
+            }
+            int top = screenHeight / 2 - height / 2 - parentScreenY - parentPaddingTop;
+            int gravity = (lp.gravity & Gravity.HORIZONTAL_GRAVITY_MASK) | Gravity.TOP;
+            if (lp.topMargin == top && lp.gravity == gravity) {
+                return;
+            }
+            lp.gravity = gravity;
+            lp.topMargin = top;
+            handle.setLayoutParams(lp);
         }
 
         private void applyHalfEdgeOffset(View handle, boolean isLeftEdge, boolean splitCenter) {
