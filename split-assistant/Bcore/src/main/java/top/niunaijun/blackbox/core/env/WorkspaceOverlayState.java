@@ -149,6 +149,22 @@ public final class WorkspaceOverlayState {
         return 1f / 3f;
     }
 
+    /** Ratio stored for the workspace is the primary pane width; the other pane uses the complement. */
+    public static String complementRatio(String ratioId) {
+        if (RATIO_ONE_THIRD.equals(ratioId)) return RATIO_TWO_THIRDS;
+        if (RATIO_TWO_THIRDS.equals(ratioId)) return RATIO_ONE_THIRD;
+        if (RATIO_HALF.equals(ratioId)) return RATIO_HALF;
+        if (RATIO_FULL.equals(ratioId)) return RATIO_FULL;
+        return RATIO_TWO_THIRDS;
+    }
+
+    public String ratioIdForPackage(String packageName) {
+        if (packageName != null && !packageName.isEmpty() && packageName.equals(secondaryPackage)) {
+            return complementRatio(ratioId);
+        }
+        return ratioId;
+    }
+
     public static int[] computePreviewRangePx(String ratioId, String sideId, int screenWidthPx) {
         if (screenWidthPx <= 0) {
             return new int[]{0, 0};

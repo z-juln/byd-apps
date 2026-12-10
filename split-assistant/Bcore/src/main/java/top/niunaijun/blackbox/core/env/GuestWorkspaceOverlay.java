@@ -213,7 +213,9 @@ public final class GuestWorkspaceOverlay {
             WorkspaceOverlayState state = WorkspaceOverlayState.load(hostContext);
             isFullScreen = state.isFullScreen();
             currentSide = state.getSideForPackage(guestPackage);
-            currentRatioId = state.ratioId;
+            // Preview before drag must match this pane's own width. The persisted
+            // ratio is the primary pane; the secondary pane occupies the complement.
+            currentRatioId = state.ratioIdForPackage(guestPackage);
 
             if (isFullScreen) {
                 leftResizeHandle.setVisibility(View.VISIBLE);
