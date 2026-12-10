@@ -22,6 +22,7 @@ import android.text.style.ClickableSpan
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -393,7 +394,62 @@ class MainActivity : AppCompatActivity() {
                 rightMargin = dp(4)
             },
         )
+        container.setOnTouchListener(object : View.OnTouchListener {
+            private var pendingRatio: WorkspaceRatio? = null
+
+            override fun onTouch(v: View, event: MotionEvent): Boolean {
+                val screenWidth = screenWidthPx()
+                if (screenWidth <= 0) return false
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                        pendingRatio = primaryAppRatio
+                        showPickerDragPreview(primaryAppRatio)
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val rawFraction = if (primaryAppSide == SplitSide.LEFT) {
+                            event.rawX / screenWidth.toFloat()
+                        } else {
+                            (screenWidth - event.rawX) / screenWidth.toFloat()
+                        }
+                        val fraction = rawFraction.coerceIn(0.15f, 1f)
+                        val snapped = WorkspaceRatio.snapFromFraction(fraction)
+                        pendingRatio = snapped
+                        showPickerDragPreview(snapped)
+                        return true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        taskDropPreview.hide()
+                        val ratio = pendingRatio
+                        pendingRatio = null
+                        val pkg = primaryAppPkg
+                        if (event.actionMasked == MotionEvent.ACTION_UP && ratio != null && pkg != null) {
+                            handleGuestResize(pkg, ratio, primaryAppSide)
+                        }
+                        return true
+                    }
+                }
+                return false
+            }
+        })
         return container
+    }
+
+    private fun screenWidthPx(): Int {
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealMetrics(metrics)
+        return metrics.widthPixels
+    }
+
+    private fun showPickerDragPreview(ratio: WorkspaceRatio) {
+        val label = if (ratio.isFullScreen) {
+            "1/1 全屏"
+        } else {
+            "${primaryAppSide.label} · ${ratio.label}"
+        }
+        taskDropPreview.show(ratio.id, primaryAppSide.id, label)
     }
 
     private fun updatePickerHalfHandle(pickerMode: Boolean) {
