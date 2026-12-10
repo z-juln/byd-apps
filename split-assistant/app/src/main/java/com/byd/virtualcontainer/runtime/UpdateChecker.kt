@@ -18,7 +18,16 @@ object UpdateChecker {
     const val RELEASES_PAGE_URL = "https://github.com/z-juln/byd-apps/releases"
     private const val RELEASES_API_URL = "https://api.github.com/repos/z-juln/byd-apps/releases?per_page=20"
 
-    const val BUILTIN_CHANGELOG = """v0.0.3
+    const val BUILTIN_CHANGELOG = """v0.0.4
+- 启动时跳过已禁用的入口组件，避免选到不可用的启动页
+- 子应用查询任务根时返回容器内的任务信息
+- 同进程内容提供者尚未发布时，在当前进程创建
+- 次要进程只安装所属进程的内容提供者，避免启动后崩溃
+- 跨进程访问内容提供者时使用宿主身份
+- 隐藏接口解锁文件改为复用，减少后续进程启动时的写入
+- 消息钩子异常不再直接结束进程
+
+v0.0.3
 - 启动时跳过已安装应用的重装，避免正在运行的子应用被结束
 - 再次从桌面进入时关闭重复的主界面
 - 打开子应用时同时创建对应分屏，缩短页面出现前的等待
