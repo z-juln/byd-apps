@@ -8,6 +8,7 @@ import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 
@@ -20,6 +21,7 @@ import android.widget.FrameLayout;
 public final class TaskDropPreviewController {
     private final Activity hostActivity;
     private final Context appContext;
+    private final Context overlayContext;
     private final DragSkeletonOverlayView previewView;
     private final FrameLayout container;
     private boolean attached = false;
@@ -28,13 +30,39 @@ public final class TaskDropPreviewController {
     public TaskDropPreviewController(Activity hostActivity) {
         this.hostActivity = hostActivity;
         this.appContext = hostActivity.getApplicationContext();
-        this.container = new FrameLayout(hostActivity);
+        this.overlayContext = createOverlayContext(hostActivity);
+        // Window context keeps the overlay surface sized to the display, not the
+        // embedded MainActivity window.
+        this.container = new FrameLayout(overlayContext) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int[] size = resolveFullDisplaySize();
+                super.onMeasure(
+                        MeasureSpec.makeMeasureSpec(size[0], MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(size[1], MeasureSpec.EXACTLY)
+                );
+                setMeasuredDimension(size[0], size[1]);
+            }
+
+            @Override
+            protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+                int[] size = resolveFullDisplaySize();
+                super.onLayout(changed, 0, 0, size[0], size[1]);
+                previewView.measure(
+                        MeasureSpec.makeMeasureSpec(size[0], MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(size[1], MeasureSpec.EXACTLY)
+                );
+                previewView.layout(0, 0, size[0], size[1]);
+            }
+        };
         this.container.setClickable(false);
         this.container.setFocusable(false);
+        this.container.setClipChildren(false);
+        this.container.setClipToPadding(false);
         // INVISIBLE (not GONE): must participate in layout while hidden, otherwise
         // first show() paints with 0×0 bounds and the card never appears on top.
         this.container.setVisibility(View.INVISIBLE);
-        this.previewView = new DragSkeletonOverlayView(hostActivity);
+        this.previewView = new DragSkeletonOverlayView(overlayContext);
         this.previewView.setDrawInScreenCoordinates(true);
         this.previewView.setFlushToTargetRange(true);
         this.container.setAlpha(1f);
@@ -57,6 +85,11 @@ public final class TaskDropPreviewController {
         previewView.invalidate();
         tryUpdateLayout(size);
         container.bringToFront();
+        container.post(() -> {
+            int[] latest = resolveFullDisplaySize();
+            forceFullLayout(latest[0], latest[1]);
+            previewView.invalidate();
+        });
     }
 
     public void hide() {
@@ -151,8 +184,8 @@ public final class TaskDropPreviewController {
             WindowManager.LayoutParams lp =
                     (WindowManager.LayoutParams) container.getLayoutParams();
             if (lp == null) return;
-            lp.width = WindowManager.LayoutParams.MATCH_PARENT;
-            lp.height = WindowManager.LayoutParams.MATCH_PARENT;
+            lp.width = size[0];
+            lp.height = size[1];
             lp.x = 0;
             lp.y = 0;
             lp.alpha = 1f;
@@ -169,12 +202,19 @@ public final class TaskDropPreviewController {
         container.layout(0, 0, width, height);
         previewView.measure(wSpec, hSpec);
         previewView.layout(0, 0, width, height);
+        ViewGroup.LayoutParams previewLp = previewView.getLayoutParams();
+        if (previewLp != null && (previewLp.width != width || previewLp.height != height)) {
+            previewLp.width = width;
+            previewLp.height = height;
+            previewView.setLayoutParams(previewLp);
+        }
     }
 
-    private static WindowManager.LayoutParams baseParams(int type) {
+    private WindowManager.LayoutParams baseParams(int type) {
+        int[] size = resolveFullDisplaySize();
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
+                size[0],
+                size[1],
                 type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -200,8 +240,26 @@ public final class TaskDropPreviewController {
         return lp;
     }
 
+    private static Context createOverlayContext(Activity activity) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                Context displayContext = activity.createDisplayContext(activity.getDisplay());
+                return displayContext.createWindowContext(
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        null
+                );
+            } catch (Throwable ignored) {
+            }
+        }
+        return activity.getApplicationContext();
+    }
+
     private WindowManager windowManager() {
         if (attachedAsOverlay) {
+            WindowManager overlayWm = (WindowManager) overlayContext.getSystemService(Context.WINDOW_SERVICE);
+            if (overlayWm != null) {
+                return overlayWm;
+            }
             return (WindowManager) appContext.getSystemService(Context.WINDOW_SERVICE);
         }
         return hostActivity.getWindowManager();
@@ -210,7 +268,10 @@ public final class TaskDropPreviewController {
     private int[] resolveFullDisplaySize() {
         DisplayMetrics dm = new DisplayMetrics();
         try {
-            WindowManager wm = (WindowManager) appContext.getSystemService(Context.WINDOW_SERVICE);
+            WindowManager wm = (WindowManager) overlayContext.getSystemService(Context.WINDOW_SERVICE);
+            if (wm == null) {
+                wm = (WindowManager) appContext.getSystemService(Context.WINDOW_SERVICE);
+            }
             wm.getDefaultDisplay().getRealMetrics(dm);
         } catch (Throwable ignored) {
             dm = appContext.getResources().getDisplayMetrics();
