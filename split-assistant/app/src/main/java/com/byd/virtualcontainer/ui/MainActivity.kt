@@ -31,6 +31,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import java.lang.ref.WeakReference
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.byd.virtualcontainer.R
@@ -53,6 +54,12 @@ import top.niunaijun.blackbox.core.env.TaskDropPreviewController
 import top.niunaijun.blackbox.core.env.WorkspaceOverlayState
 
 class MainActivity : AppCompatActivity() {
+    companion object {
+        @Volatile
+        private var liveInstance: WeakReference<MainActivity>? = null
+    }
+
+    private var duplicateLaunch = false
     private lateinit var app: VirtualContainerApplication
     private lateinit var gridApps: GridLayout
     private lateinit var memoryStore: AppWindowMemoryStore
@@ -225,6 +232,21 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 桌面再次打开时，任务顶部若是子应用，系统会再创建一个 MainActivity。
+        // 配置变更重建会带 savedInstanceState，这种实例要保留。
+        val existing = liveInstance?.get()
+        if (savedInstanceState == null &&
+            existing != null &&
+            existing !== this &&
+            !existing.isFinishing &&
+            !existing.isDestroyed
+        ) {
+            duplicateLaunch = true
+            Diagnostics.breadcrumb("main.duplicate", "finish extra instance")
+            finish()
+            return
+        }
+        liveInstance = WeakReference(this)
         setContentView(R.layout.activity_main)
 
         app = application as VirtualContainerApplication
@@ -274,6 +296,13 @@ class MainActivity : AppCompatActivity() {
                 records.forEach { record ->
                     if (record.packageName == packageName) {
                         app.apkRepository.remove(record)
+                    } else if (
+                        runCatching {
+                            top.niunaijun.blackbox.BlackBoxCore.get().isInstalled(record.packageName, 0)
+                        }.getOrDefault(false)
+                    ) {
+                        // 重新安装会先结束该应用进程。已装好的包保持现状，避免刚打开的子应用被杀掉。
+                        Diagnostics.breadcrumb("install.skip", "pkg=${record.packageName} already installed")
                     } else {
                         runCatching { app.runtime.install(record) }
                     }
@@ -291,9 +320,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (duplicateLaunch) {
+            super.onDestroy()
+            return
+        }
+        if (liveInstance?.get() === this) {
+            liveInstance = null
+        }
         runCatching { unregisterReceiver(workspaceControlReceiver) }
-        taskDropPreview.detach()
-        dualPaneManager.unregister()
+        if (::taskDropPreview.isInitialized) {
+            taskDropPreview.detach()
+        }
+        if (::dualPaneManager.isInitialized) {
+            dualPaneManager.unregister()
+        }
         super.onDestroy()
     }
 
