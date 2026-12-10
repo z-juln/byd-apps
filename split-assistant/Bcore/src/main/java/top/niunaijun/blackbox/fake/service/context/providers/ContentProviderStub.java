@@ -5,7 +5,7 @@ import android.os.IInterface;
 import java.lang.reflect.Method;
 
 import black.android.content.BRAttributionSource;
-import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.utils.compat.ContextCompat;
 
@@ -53,8 +53,18 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
             Object arg = args[0];
             if (arg instanceof String) {
                 args[0] = mAppPkg;
-            } else if (arg.getClass().getName().equals(BRAttributionSource.getRealClass().getName())) {
-                ContextCompat.fixAttributionSourceState(arg, BActivityThread.getBUid());
+            }
+            // Guest providers run under the host uid. The binder caller is the host,
+            // so AttributionSource must carry the host uid rather than the virtual uid.
+            String attributionSourceClass = BRAttributionSource.getRealClass() == null
+                    ? null
+                    : BRAttributionSource.getRealClass().getName();
+            if (attributionSourceClass != null) {
+                for (Object item : args) {
+                    if (item != null && attributionSourceClass.equals(item.getClass().getName())) {
+                        ContextCompat.fixAttributionSourceState(item, BlackBoxCore.getHostUid());
+                    }
+                }
             }
         }
         try {

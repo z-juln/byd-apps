@@ -193,6 +193,9 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         private IBinder createLocalProvider(ProviderInfo providerInfo) {
             try {
+                if (!BActivityThread.shouldInstallProvider(BActivityThread.getAppProcessName(), providerInfo)) {
+                    return null;
+                }
                 android.content.ContentProvider existing = sLocalProviders.get(providerInfo.authority);
                 if (existing != null) {
                     return providerBinder(existing);

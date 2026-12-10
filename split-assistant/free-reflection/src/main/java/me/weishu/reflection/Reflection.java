@@ -48,11 +48,18 @@ public class Reflection {
         if (codeCacheDir == null) {
             return false;
         }
-        File code = new File(codeCacheDir, System.currentTimeMillis() + ".dex");
+        File code = new File(codeCacheDir, "free-reflection.dex");
         try {
-
-            try (FileOutputStream fos = new FileOutputStream(code)) {
-                fos.write(bytes);
+            if (!code.exists() || code.length() != bytes.length) {
+                if (code.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    code.setWritable(true);
+                    //noinspection ResultOfMethodCallIgnored
+                    code.delete();
+                }
+                try (FileOutputStream fos = new FileOutputStream(code)) {
+                    fos.write(bytes);
+                }
             }
 
             // Support target Android U.
@@ -74,10 +81,7 @@ public class Reflection {
             e.printStackTrace();
             return false;
         } finally {
-            if (code.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                code.delete();
-            }
+            // Keep the dex so later process starts can unseal without writing again.
         }
     }
 

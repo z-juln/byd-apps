@@ -78,32 +78,39 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
         if (!mBeing.getAndSet(true)) {
             try {
                 if (BuildCompat.isPie()) {
-                    if (msg.what == BRActivityThreadH.get().EXECUTE_TRANSACTION()) {
+                    if (matchesHandlerMessage(BRActivityThreadH.get().EXECUTE_TRANSACTION(), msg.what)) {
                         if (handleLaunchActivity(msg.obj)) {
                             getH().sendMessageAtFrontOfQueue(Message.obtain(msg));
                             return true;
                         }
                     }
                 } else {
-                    if (msg.what == BRActivityThreadH.get().LAUNCH_ACTIVITY()) {
+                    if (matchesHandlerMessage(BRActivityThreadH.get().LAUNCH_ACTIVITY(), msg.what)) {
                         if (handleLaunchActivity(msg.obj)) {
                             getH().sendMessageAtFrontOfQueue(Message.obtain(msg));
                             return true;
                         }
                     }
                 }
-                if (msg.what == BRActivityThreadH.get().CREATE_SERVICE()) {
+                if (matchesHandlerMessage(BRActivityThreadH.get().CREATE_SERVICE(), msg.what)) {
                     return handleCreateService(msg.obj);
                 }
                 if (mOtherCallback != null) {
                     return mOtherCallback.handleMessage(msg);
                 }
                 return false;
+            } catch (Throwable t) {
+                t.printStackTrace();
+                return false;
             } finally {
                 mBeing.set(false);
             }
         }
         return false;
+    }
+
+    private static boolean matchesHandlerMessage(Integer expected, int what) {
+        return expected != null && what == expected;
     }
 
     private Object getLaunchActivityItem(Object clientTransaction) {

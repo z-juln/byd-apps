@@ -379,7 +379,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         bindData.appInfo = applicationInfo;
         bindData.processName = processName;
         bindData.info = loadedApk;
-        bindData.providers = mProviders;
+        bindData.providers = providersForProcess(processName, mProviders);
 
         ActivityThreadAppBindDataContext activityThreadAppBindData = BRActivityThreadAppBindData.get(boundApplication);
         activityThreadAppBindData._set_instrumentationName(new ComponentName(bindData.appInfo.packageName, Instrumentation.class.getName()));
@@ -453,8 +453,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         try {
             for (ProviderInfo providerInfo : provider) {
                 try {
-                    if (processName.equals(providerInfo.processName) ||
-                            providerInfo.processName.equals(context.getPackageName()) || providerInfo.multiprocess) {
+                    if (shouldInstallProvider(processName, providerInfo)) {
                         installProvider(BlackBoxCore.mainThread(), context, providerInfo, null);
                     }
                 } catch (Throwable ignored) {
@@ -464,6 +463,40 @@ public class BActivityThread extends IBActivityThread.Stub {
             Binder.restoreCallingIdentity(origId);
             ContentProviderDelegate.init();
         }
+    }
+
+    private static List<ProviderInfo> providersForProcess(String processName, List<ProviderInfo> providers) {
+        List<ProviderInfo> selected = new ArrayList<>();
+        if (providers == null) {
+            return selected;
+        }
+        for (ProviderInfo providerInfo : providers) {
+            if (shouldInstallProvider(processName, providerInfo)) {
+                selected.add(providerInfo);
+            }
+        }
+        return selected;
+    }
+
+    public static boolean shouldInstallProvider(String processName, ProviderInfo providerInfo) {
+        if (processName == null || providerInfo == null) {
+            return false;
+        }
+        if (providerInfo.multiprocess) {
+            return true;
+        }
+        String providerProcess = providerInfo.processName;
+        if (providerProcess == null || providerProcess.length() == 0) {
+            providerProcess = providerInfo.packageName;
+        }
+        if (processName.equals(providerProcess)) {
+            return true;
+        }
+        // Providers without an explicit process belong to the main process only.
+        // Installing them in a secondary process makes local calls run there.
+        return processName.equals(providerInfo.packageName)
+                && providerProcess != null
+                && providerProcess.equals(providerInfo.packageName);
     }
 
     public Object getPackageInfo() {
