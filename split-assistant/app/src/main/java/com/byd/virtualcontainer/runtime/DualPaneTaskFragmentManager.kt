@@ -230,8 +230,9 @@ class DualPaneTaskFragmentManager(
             // surface after later shrinking bounds back to split (blank picker pane).
             val mode = WINDOWING_MODE_MULTI_WINDOW
 
-            // Phase 1: create/resize panes + park host in the picker pane. Never combine
-            // with startActivity — BlackBox proxies often land in the caller's TF otherwise.
+            // Park the host first. An empty primary pane has no window to draw, so a
+            // separate create transaction waits for the 5s BLAST sync timeout before
+            // the guest can start. Create that pane together with the guest launch.
             // Never reparent MainActivity if it is already in the other pane — WM throws
             // "already child" and SystemUI transition pipeline crashes.
             val ownerAlreadyInOther = fragmentActivities[otherToken].orEmpty().contains(ownerToken)
@@ -246,14 +247,10 @@ class DualPaneTaskFragmentManager(
                     setupWct.reparentActivityToTaskFragment(otherToken, ownerToken)
                 }
             }
-
-            if (needCreatePrimary) {
-                setupWct.createTaskFragment(buildCreationParams(org, primaryToken, ownerToken, primaryRect, mode))
-            } else {
+            if (!needCreatePrimary) {
                 setFragmentWindowingMode(setupWct, primaryToken, mode)
                 setFragmentBounds(setupWct, primaryToken, primaryRect)
             }
-            runCatching { setupWct.clearAdjacentTaskFragments(primaryToken) }
             Diagnostics.breadcrumb(
                 "tf.setup",
                 "side=$side ratio=$ratio needCreatePrimary=$needCreatePrimary needCreateOther=$needCreateOther",
@@ -262,11 +259,14 @@ class DualPaneTaskFragmentManager(
             Diagnostics.breadcrumb("tf.applyWct", "phase=setup ok")
             lastFragmentCreateUptimeMs = SystemClock.uptimeMillis()
 
-            // Phase 2: start guest strictly inside the primary pane.
             val cleanIntent = Intent(shadowIntent).apply {
                 flags = flags and Intent.FLAG_ACTIVITY_NEW_TASK.inv() and Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT.inv()
             }
             val launchWct = WindowContainerTransaction()
+            if (needCreatePrimary) {
+                launchWct.createTaskFragment(buildCreationParams(org, primaryToken, ownerToken, primaryRect, mode))
+            }
+            runCatching { launchWct.clearAdjacentTaskFragments(primaryToken) }
             launchWct.startActivityInTaskFragment(primaryToken, ownerToken, cleanIntent, null)
             Diagnostics.breadcrumb(
                 "tf.startInTF",
