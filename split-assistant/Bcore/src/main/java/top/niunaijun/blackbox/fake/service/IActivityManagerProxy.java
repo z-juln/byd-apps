@@ -289,6 +289,24 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         }
     }
 
+    // Android 14+: Context.bindService / bindIsolatedService call bindServiceInstance.
+    // Intent, resolvedType and connection stay at the same indexes as bindService.
+    @ProxyMethod("bindServiceInstance")
+    public static class BindServiceInstance extends BindService {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args != null && args.length > 6) {
+                // Proxy services are not isolated instances; keep the stub bind on the host service.
+                args[6] = null;
+            }
+            if (args != null && args.length > 7 && args[7] instanceof String) {
+                // The guest package does not own the host uid used for the proxy bind.
+                args[7] = BlackBoxCore.getHostPkg();
+            }
+            return super.hook(who, method, args);
+        }
+    }
+
     @ProxyMethod("unbindService")
     public static class UnbindService extends MethodHook {
 
@@ -560,6 +578,20 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             MethodParameterUtils.replaceLastUid(args);
             return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("updateServiceGroup")
+    public static class UpdateServiceGroup extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            try {
+                return method.invoke(who, args);
+            } catch (Throwable ignored) {
+                // The system tracks the proxy connection, so a guest update can fail.
+                // Gecko treats that failure as fatal during startup.
+                return null;
+            }
         }
     }
 

@@ -21,6 +21,7 @@ import black.android.app.BRContextImpl;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
+import top.niunaijun.blackbox.core.env.VirtualRoleRequest;
 import top.niunaijun.blackbox.fake.frameworks.VirtualServiceFailure;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
@@ -117,7 +118,50 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             if (!serviceReady(intent == null ? null : intent.getPackage())) {
                 return null;
             }
+            ResolveInfo browser = VirtualRoleRequest.resolveDefaultBrowser(intent, resolvedType, flags);
+            if (browser != null) {
+                return browser;
+            }
             return BlackBoxCore.getBPackageManager().resolveIntent(intent, resolvedType, flags, BActivityThread.getUserId());
+        }
+    }
+
+    @ProxyMethod("queryIntentActivities")
+    public static class QueryIntentActivities extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            Intent intent = null;
+            String resolvedType = null;
+            int flags = 0;
+            boolean seenIntent = false;
+            if (args != null) {
+                for (Object arg : args) {
+                    if (arg instanceof Intent && intent == null) {
+                        intent = (Intent) arg;
+                        seenIntent = true;
+                    } else if (seenIntent && arg instanceof String && resolvedType == null) {
+                        resolvedType = (String) arg;
+                    } else if (seenIntent && arg instanceof Number && flags == 0) {
+                        flags = ((Number) arg).intValue();
+                    }
+                }
+            }
+            List<ResolveInfo> result = VirtualRoleRequest.queryDefaultBrowser(intent, resolvedType, flags);
+            if (result == null) {
+                if (intent == null || !BlackBoxCore.getBPackageManager().isServiceAvailable()) {
+                    result = Collections.emptyList();
+                } else {
+                    result = BlackBoxCore.getBPackageManager().queryIntentActivities(
+                            intent, flags, resolvedType, BActivityThread.getUserId());
+                    if (result == null) {
+                        result = Collections.emptyList();
+                    }
+                }
+            }
+            if (ParceledListSliceCompat.isReturnParceledListSlice(method)) {
+                return ParceledListSliceCompat.create(result);
+            }
+            return result;
         }
     }
 

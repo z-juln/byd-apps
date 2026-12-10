@@ -12,6 +12,7 @@ import java.lang.reflect.Method;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.core.env.VirtualRoleRequest;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.fake.provider.FileProviderHandler;
@@ -45,6 +46,15 @@ public class ActivityManagerCommonProxy {
             if (intent.getParcelableExtra("_B_|_target_") != null) {
                 return method.invoke(who, args);
             }
+            if (VirtualRoleRequest.isRoleRequest(intent)) {
+                VirtualRoleRequest.handle(
+                        intent,
+                        StartActivityCompat.getResultTo(args),
+                        StartActivityCompat.getResultWho(args),
+                        StartActivityCompat.getRequestCode(args));
+                return 0;
+            }
+            VirtualRoleRequest.routeWebIntent(intent);
             if (ComponentUtils.isRequestInstall(intent)) {
                 File file = FileProviderHandler.convertFile(BActivityThread.getApplication(), intent.getData());
                 if (BlackBoxCore.get().requestInstallPackage(file)) {
