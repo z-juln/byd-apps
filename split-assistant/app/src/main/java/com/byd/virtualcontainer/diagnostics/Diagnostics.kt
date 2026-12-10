@@ -1,13 +1,16 @@
 package com.byd.virtualcontainer.diagnostics
 
+import android.app.ActivityManager
 import android.content.ContentValues
 import android.content.Context
-import android.content.SharedPreferences
 import android.os.Build
 import android.os.Environment
+import android.os.Process
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Log
 import top.niunaijun.blackbox.BlackBoxCore
+import top.niunaijun.blackbox.fake.frameworks.BPackageManager
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -26,11 +29,11 @@ import java.util.zip.ZipOutputStream
  */
 object Diagnostics {
     private const val TAG = "SplitDiag"
-    private const val PREFS = "split_assistant_diagnostics"
     private const val DIR_NAME = "diagnostics"
     private const val BREADCRUMB_FILE = "breadcrumb.log"
     private const val LAST_CRASH_META = "last_crash.txt"
-    private const val MAX_BREADCRUMB_BYTES = 512 * 1024
+    private const val SNAPSHOT_FILE = "runtime-snapshot.txt"
+    private const val MAX_BREADCRUMB_BYTES = 1024 * 1024
 
     @Volatile
     private var appContext: Context? = null
@@ -39,17 +42,36 @@ object Diagnostics {
         Thread(r, "split-diag-io").apply { isDaemon = true }
     }
 
-    private fun prefs(context: Context): SharedPreferences =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-
     fun init(context: Context) {
         appContext = context.applicationContext
         installCrashHandlers(context.applicationContext)
         breadcrumb(
             "boot",
-            "process=${processName(context)} sdk=${Build.VERSION.SDK_INT} " +
-                "model=${Build.MODEL} brand=${Build.BRAND}",
+            "pid=${Process.myPid()} process=${processName(context)} sdk=${Build.VERSION.SDK_INT} " +
+                "release=${Build.VERSION.RELEASE} model=${Build.MODEL} brand=${Build.BRAND} " +
+                "device=${Build.DEVICE} fingerprint=${Build.FINGERPRINT}",
         )
+        snapshot(context, "boot")
+    }
+
+    fun snapshot(context: Context, reason: String) {
+        val body = buildString {
+            appendLine("time=${timestamp()} reason=$reason")
+            append(deviceInfo(context))
+            appendLine("--- runtime ---")
+            appendLine(runtimeState())
+            appendLine("--- processes ---")
+            appendLine(processDump(context))
+            appendLine("--- memory ---")
+            appendLine(memoryDump(context))
+        }
+        breadcrumb("snapshot", reason)
+        runCatching {
+            File(dir(context), SNAPSHOT_FILE).writeText(body, Charsets.UTF_8)
+            File(dir(context), "snapshot-$reason.txt").writeText(body, Charsets.UTF_8)
+        }
+        // 关键节点同步落盘，避免闪退时异步队列来不及写完。
+        appendSync(context, "snapshot.detail | $reason | ${runtimeState().replace('\n', ' ')}")
     }
 
     fun dir(context: Context): File {
@@ -74,17 +96,40 @@ object Diagnostics {
             append('\n')
         }
         Log.i(TAG, "$step $detail")
-        io.execute {
-            runCatching {
-                val file = File(dir(ctx), BREADCRUMB_FILE)
-                if (file.length() > MAX_BREADCRUMB_BYTES) {
-                    val truncated = File(dir(ctx), "breadcrumb.prev.log")
-                    file.renameTo(truncated)
-                }
-                FileOutputStream(file, true).use { it.write(line.toByteArray(Charsets.UTF_8)) }
-            }.onFailure {
-                Log.w(TAG, "breadcrumb write failed", it)
+        val critical = step.startsWith("launch") ||
+            step.startsWith("tf.") ||
+            step.startsWith("crash") ||
+            step.startsWith("install") ||
+            step.startsWith("import") ||
+            step.startsWith("runtime")
+        if (critical) {
+            appendRaw(ctx, line)
+        } else {
+            io.execute { appendRaw(ctx, line) }
+        }
+    }
+
+    private fun appendSync(context: Context, detail: String) {
+        appendRaw(
+            context,
+            "${timestamp()} [${processName(context)}] $detail\n",
+        )
+    }
+
+    @Synchronized
+    private fun appendRaw(ctx: Context, line: String) {
+        runCatching {
+            val file = File(dir(ctx), BREADCRUMB_FILE)
+            if (file.length() > MAX_BREADCRUMB_BYTES) {
+                val truncated = File(dir(ctx), "breadcrumb.prev.log")
+                file.renameTo(truncated)
             }
+            FileOutputStream(file, true).use {
+                it.write(line.toByteArray(Charsets.UTF_8))
+                it.fd.sync()
+            }
+        }.onFailure {
+            Log.w(TAG, "breadcrumb write failed", it)
         }
     }
 
@@ -106,12 +151,17 @@ object Diagnostics {
         val localZip = File(sourceDir, zipName)
         ZipOutputStream(BufferedOutputStream(FileOutputStream(localZip))).use { zip ->
             sourceDir.listFiles()
-                ?.filter { it.isFile && it.name != zipName }
+                ?.filter { it.isFile && it.name != zipName && !it.name.endsWith(".zip") }
                 ?.forEach { file ->
                     zip.putNextEntry(ZipEntry(file.name))
                     FileInputStream(file).use { input -> input.copyTo(zip) }
                     zip.closeEntry()
                 }
+            collectRedirectedCrashes(context).forEach { file ->
+                zip.putNextEntry(ZipEntry("guest-crash/${file.name}"))
+                FileInputStream(file).use { input -> input.copyTo(zip) }
+                zip.closeEntry()
+            }
             // 设备信息快照
             zip.putNextEntry(ZipEntry("device-info.txt"))
             zip.write(deviceInfo(context).toByteArray(Charsets.UTF_8))
@@ -125,6 +175,25 @@ object Diagnostics {
         } else {
             "已导出到应用目录（请用文件管理打开）：\n${localZip.absolutePath}"
         }
+    }
+
+    private fun collectRedirectedCrashes(context: Context): List<File> {
+        val roots = listOfNotNull(
+            context.getExternalFilesDir(null),
+            context.filesDir,
+            File(context.getExternalFilesDir(null), "blackbox"),
+        )
+        val found = mutableListOf<File>()
+        roots.forEach { root ->
+            if (root.exists()) {
+                root.walkTopDown().maxDepth(12).forEach { file ->
+                    if (file.isFile && (file.name.startsWith("crash-") || file.name == "last_crash.txt")) {
+                        found += file
+                    }
+                }
+            }
+        }
+        return found.distinctBy { it.absolutePath }
     }
 
     private fun copyToDownloads(context: Context, localZip: File, zipName: String): String? {
@@ -208,23 +277,83 @@ object Diagnostics {
     }
 
     private fun deviceInfo(context: Context): String = buildString {
+        val dm = context.resources.displayMetrics
+        val cfg = context.resources.configuration
         appendLine("package=${context.packageName}")
         appendLine(
             "version=${
                 runCatching {
                     context.packageManager.getPackageInfo(context.packageName, 0).versionName
                 }.getOrNull()
+            } code=${
+                runCatching {
+                    context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+                }.getOrNull()
             }",
         )
         appendLine("sdk=${Build.VERSION.SDK_INT}")
         appendLine("release=${Build.VERSION.RELEASE}")
+        appendLine("incremental=${Build.VERSION.INCREMENTAL}")
+        appendLine("securityPatch=${Build.VERSION.SECURITY_PATCH}")
         appendLine("brand=${Build.BRAND}")
         appendLine("manufacturer=${Build.MANUFACTURER}")
         appendLine("model=${Build.MODEL}")
         appendLine("device=${Build.DEVICE}")
         appendLine("product=${Build.PRODUCT}")
-        appendLine("process=${processName(context)}")
+        appendLine("board=${Build.BOARD}")
+        appendLine("hardware=${Build.HARDWARE}")
+        appendLine("fingerprint=${Build.FINGERPRINT}")
+        appendLine("process=${processName(context)} pid=${Process.myPid()} uid=${Process.myUid()}")
         appendLine("abi=${Build.SUPPORTED_ABIS.joinToString()}")
+        appendLine("abi32=${Build.SUPPORTED_32_BIT_ABIS.joinToString()}")
+        appendLine("abi64=${Build.SUPPORTED_64_BIT_ABIS.joinToString()}")
+        appendLine("display=${dm.widthPixels}x${dm.heightPixels} density=${dm.density} dpi=${dm.densityDpi}")
+        appendLine("screenDp=${cfg.screenWidthDp}x${cfg.screenHeightDp} smallest=${cfg.smallestScreenWidthDp} orient=${cfg.orientation}")
+        appendLine("overlay=${Settings.canDrawOverlays(context)}")
+        appendLine("selinux=${selinuxState()}")
+        appendLine("filesDir=${context.filesDir.absolutePath}")
+        appendLine("extFiles=${context.getExternalFilesDir(null)?.absolutePath}")
+    }
+
+    private fun runtimeState(): String = buildString {
+        val pm = runCatching { BPackageManager.get() }.getOrNull()
+        val available = runCatching { pm?.isServiceAvailable }.getOrNull()
+        val reason = runCatching { pm?.unavailableReason() }.getOrNull()
+        append("pmAvailable=$available pmReason=$reason")
+        val pkgs = runCatching { pm?.getInstalledPackages(0, 0).orEmpty().map { it.packageName } }.getOrNull()
+        append(" installed=${pkgs?.joinToString() ?: "n/a"}")
+        append(" blackProcess=${runCatching { BlackBoxCore.get().isBlackProcess }.getOrNull()}")
+        append(" mainProcess=${runCatching { BlackBoxCore.get().isMainProcess }.getOrNull()}")
+        append(" serverProcess=${runCatching { BlackBoxCore.get().isServerProcess }.getOrNull()}")
+    }
+
+    private fun processDump(context: Context): String {
+        return runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            am.runningAppProcesses
+                ?.filter { it.processName.startsWith(context.packageName) }
+                ?.joinToString("\n") { "pid=${it.pid} name=${it.processName} importance=${it.importance}" }
+                ?: "unavailable"
+        }.getOrElse { "process dump failed: ${it.message}" }
+    }
+
+    private fun memoryDump(context: Context): String {
+        return runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val info = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            "avail=${info.availMem} total=${info.totalMem} low=${info.lowMemory} threshold=${info.threshold} " +
+                "runtimeFree=${Runtime.getRuntime().freeMemory()} runtimeTotal=${Runtime.getRuntime().totalMemory()}"
+        }.getOrElse { "memory dump failed: ${it.message}" }
+    }
+
+    private fun selinuxState(): String {
+        return runCatching {
+            val clazz = Class.forName("android.os.SELinux")
+            val enforced = clazz.getMethod("isSELinuxEnforced").invoke(null)
+            val enabled = clazz.getMethod("isSELinuxEnabled").invoke(null)
+            "enabled=$enabled enforced=$enforced"
+        }.getOrElse { "unknown:${it.javaClass.simpleName}" }
     }
 
     private fun processName(context: Context): String {

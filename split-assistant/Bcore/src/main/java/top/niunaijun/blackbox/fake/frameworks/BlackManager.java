@@ -79,6 +79,10 @@ public abstract class BlackManager<Service extends IInterface> {
         mService = null;
         lastAcquireError = lastError;
         VirtualServiceFailure.record(getServiceName(), null, lastError);
+        top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                "binder.acquire.fail",
+                "service=" + getServiceName() + " reason=" + lastError
+        );
         return null;
     }
 

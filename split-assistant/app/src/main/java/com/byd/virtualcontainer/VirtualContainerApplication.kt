@@ -31,6 +31,8 @@ class VirtualContainerApplication : Application() {
                     override fun requestInstallPackage(file: File): Boolean = false
                 },
             )
+        }.onFailure {
+            android.util.Log.e("SplitDiag", "attachBaseContext failed", it)
         }
     }
 
@@ -39,11 +41,18 @@ class VirtualContainerApplication : Application() {
         Diagnostics.init(this)
         packageStore = VirtualPackageStore(this)
         apkRepository = ApkImportRepository(this, packageStore)
+        Diagnostics.breadcrumb(
+            "runtime.store",
+            "packages=${packageStore.getAll().joinToString { it.packageName }}",
+        )
         runCatching { BlackBoxCore.get().doCreate() }
+            .onSuccess { Diagnostics.breadcrumb("runtime.doCreate", "ok") }
+            .onFailure { Diagnostics.breadcrumb("runtime.doCreate.fail", it.stackTraceToString().take(800)) }
         runtime = BlackBoxRuntimeAdapter(this).also { it.initialize() }
         Diagnostics.breadcrumb(
             "runtime",
             "state=${runtime.status.state} detail=${runtime.status.detail}",
         )
+        Diagnostics.snapshot(this, "after-init")
     }
 }

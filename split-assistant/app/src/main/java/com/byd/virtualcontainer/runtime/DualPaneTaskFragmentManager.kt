@@ -63,7 +63,10 @@ class DualPaneTaskFragmentManager(
     fun isSupported(): Boolean = Build.VERSION.SDK_INT >= 32
 
     fun register(): Boolean {
-        if (!isSupported()) return false
+        if (!isSupported()) {
+            Diagnostics.breadcrumb("tf.register", "unsupported sdk=${Build.VERSION.SDK_INT}")
+            return false
+        }
         if (registered) return true
         return runCatching {
             val mainExecutor = Executor { runnable -> hostActivity.runOnUiThread(runnable) }
@@ -90,6 +93,10 @@ class DualPaneTaskFragmentManager(
                             }
                             if (fToken != null) {
                                 val activities = runCatching { info.getActivities() }.getOrNull().orEmpty()
+                                Diagnostics.breadcrumb(
+                                    "tf.onTransactionReady",
+                                    "token=$fToken activities=${activities.size} pendingFirst=$pendingFirstPlacement pendingSecondary=$pendingSecondaryPlacement",
+                                )
                                 Log.i(
                                     TAG,
                                     "TF change token=$fToken activities=${activities.size} " +
@@ -173,8 +180,10 @@ class DualPaneTaskFragmentManager(
             org.registerOrganizer()
             organizer = org
             registered = true
+            Diagnostics.breadcrumb("tf.register", "ok sdk=${Build.VERSION.SDK_INT}")
             true
         }.onFailure {
+            Diagnostics.breadcrumb("tf.register.fail", it.stackTraceToString().take(800))
             Log.w(TAG, "Failed to register TaskFragmentOrganizer", it)
         }.getOrDefault(false)
     }

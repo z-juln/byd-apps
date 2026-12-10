@@ -29,6 +29,10 @@ public class ProxyActivity extends Activity {
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Log.d(TAG, "onCreate");
+        top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                "proxy.onCreate",
+                "class=" + getClass().getName() + " intent=" + getIntent()
+        );
         finish();
 
         HookManager.get().checkEnv(HCallbackProxy.class);

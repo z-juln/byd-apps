@@ -123,13 +123,38 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
             result = methodHook.afterHook(result);
             return result;
         } catch (Throwable t) {
+            Throwable cause = unwrap(t);
+            if (shouldPropagate(cause)) {
+                throw cause;
+            }
             VirtualServiceFailure.record(
                     method.getDeclaringClass().getSimpleName() + "." + method.getName(),
                     args != null && args.length > 0 && args[0] instanceof String ? (String) args[0] : null,
-                    t.getClass().getSimpleName() + ": " + t.getMessage()
+                    cause.getClass().getSimpleName() + ": " + cause.getMessage()
             );
             return defaultValue(method.getReturnType());
         }
+    }
+
+    private static Throwable unwrap(Throwable t) {
+        Throwable current = t;
+        while (current instanceof java.lang.reflect.InvocationTargetException && current.getCause() != null) {
+            current = current.getCause();
+        }
+        return current;
+    }
+
+    /**
+     * Platform calls such as Os.stat signal missing files with checked exceptions.
+     * Callers catch those; turning them into a null result breaks File APIs and crashes the guest.
+     */
+    private static boolean shouldPropagate(Throwable t) {
+        if (t instanceof android.system.ErrnoException) return true;
+        if (t instanceof java.io.IOException) return true;
+        if (t instanceof SecurityException) return true;
+        if (t instanceof IllegalArgumentException) return true;
+        if (t instanceof android.os.RemoteException) return true;
+        return t instanceof Exception && !(t instanceof RuntimeException);
     }
 
     private static Object defaultValue(Class<?> type) {

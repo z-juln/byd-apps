@@ -128,6 +128,10 @@ public class BlackBoxCore extends ClientConfiguration {
         initNotificationManager();
 
         String processName = getProcessName(getContext());
+        top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                "blackbox.attach",
+                "process=" + processName + " host=" + BlackBoxCore.getHostPkg()
+        );
         if (processName.equals(BlackBoxCore.getHostPkg())) {
             mProcessType = ProcessType.Main;
             startLogcat();
@@ -156,7 +160,16 @@ public class BlackBoxCore extends ClientConfiguration {
         }
         PineConfig.debug = true;
         PineConfig.debuggable = true;
-        HookManager.get().init();
+        try {
+            HookManager.get().init();
+            top.niunaijun.blackbox.utils.GuestDiagLog.log("blackbox.hookInit", "ok process=" + processName);
+        } catch (Throwable t) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                    "blackbox.hookInit.fail",
+                    t.getClass().getSimpleName() + ": " + t.getMessage()
+            );
+            throw t;
+        }
     }
 
     public void doCreate() {
@@ -364,6 +377,13 @@ public class BlackBoxCore extends ClientConfiguration {
         Bundle vm = ProviderCall.callSafely(ProxyManifest.getBindProvider(), "VM", null, bundle);
         binder = BundleCompat.getBinder(vm, "_B_|_server_");
         Slog.d(TAG, "getService: " + name + ", " + binder);
+        if (binder == null) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                    "binder.provider",
+                    "service=" + name + " bundleNull=" + (vm == null)
+                            + " provider=" + ProxyManifest.getBindProvider()
+            );
+        }
         mServices.put(name, binder);
         return binder;
     }

@@ -302,8 +302,31 @@ public class BActivityThread extends IBActivityThread.Stub {
         } catch (Throwable ignored) {
         }
 
+        top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                "guest.bind.begin",
+                "pkg=" + packageName + " process=" + processName
+                        + " pmAvailable=" + BlackBoxCore.getBPackageManager().isServiceAvailable()
+                        + " pmReason=" + BlackBoxCore.getBPackageManager().unavailableReason()
+        );
         PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName, PackageManager.GET_PROVIDERS, BActivityThread.getUserId());
+        if (packageInfo == null || packageInfo.applicationInfo == null) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                    "guest.bind.fail",
+                    "packageInfo missing pkg=" + packageName
+            );
+            top.niunaijun.blackbox.fake.frameworks.VirtualServiceFailure.record(
+                    "package_manager",
+                    packageName,
+                    "getPackageInfo returned null during bind"
+            );
+            return;
+        }
         ApplicationInfo applicationInfo = packageInfo.applicationInfo;
+        top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                "guest.bind.package",
+                "pkg=" + packageName + " sourceDir=" + applicationInfo.sourceDir
+                        + " nativeLib=" + applicationInfo.nativeLibraryDir
+        );
         if (packageInfo.providers == null) {
             packageInfo.providers = new ProviderInfo[]{};
         }
@@ -447,6 +470,18 @@ public class BActivityThread extends IBActivityThread.Stub {
     }
 
     public void loadXposed(Context context) {
+        try {
+            loadXposedInternal(context);
+        } catch (Throwable t) {
+            t.printStackTrace();
+            top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                    "guest.xposed.skip",
+                    t.getClass().getSimpleName() + ": " + t.getMessage()
+            );
+        }
+    }
+
+    private void loadXposedInternal(Context context) {
         String vPackageName = getAppPackageName();
         String vProcessName = getAppProcessName();
         if (!TextUtils.isEmpty(vPackageName) && !TextUtils.isEmpty(vProcessName) && BXposedManager.get().isXPEnable()) {

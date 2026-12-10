@@ -180,6 +180,10 @@ class MainActivity : AppCompatActivity() {
                     app.apkRepository.importApks(uris)
                 }
                 result.onSuccess { record ->
+                    Diagnostics.breadcrumb(
+                        "import.ok",
+                        "pkg=${record.packageName} label=${record.label} version=${record.versionName}",
+                    )
                     pending.packageName = record.packageName
                     pending.statusText = "正在安装 ${record.label}…"
                     renderGrid()
@@ -209,6 +213,7 @@ class MainActivity : AppCompatActivity() {
                         ).show()
                     }
                 }.onFailure { error ->
+                    Diagnostics.breadcrumb("import.fail", error.message ?: error.javaClass.simpleName)
                     Toast.makeText(this@MainActivity, "导入失败：${error.message}", Toast.LENGTH_LONG).show()
                 }
             } finally {
@@ -918,6 +923,10 @@ class MainActivity : AppCompatActivity() {
             renderGrid()
             showLaunchError(IllegalStateException("虚拟启动失败：$failure"))
         }, 900)
+        gridApps.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            Diagnostics.snapshot(this, "after-launch-$packageName")
+        }, 1200)
     }
 
     private fun showLaunchError(error: Throwable) {

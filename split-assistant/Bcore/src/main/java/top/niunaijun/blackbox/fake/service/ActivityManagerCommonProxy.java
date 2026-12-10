@@ -169,6 +169,22 @@ public class ActivityManagerCommonProxy {
         }
     }
 
+    @ProxyMethod("moveActivityTaskToBack")
+    public static class MoveActivityTaskToBack extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            return Boolean.TRUE;
+        }
+    }
+
+    @ProxyMethod("moveTaskToBack")
+    public static class MoveTaskToBack extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            return Boolean.TRUE;
+        }
+    }
+
     @ProxyMethod("finishActivity")
     public static class FinishActivity extends MethodHook {
         @Override

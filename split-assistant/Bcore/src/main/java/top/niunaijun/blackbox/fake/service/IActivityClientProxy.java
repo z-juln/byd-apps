@@ -56,6 +56,24 @@ public class IActivityClientProxy extends ClassInvocationStub {
         super.onlyProxy(o);
     }
 
+    @ProxyMethod("moveActivityTaskToBack")
+    public static class MoveActivityTaskToBack extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            return Boolean.TRUE;
+        }
+    }
+
+    @ProxyMethod("moveTaskToBack")
+    public static class MoveTaskToBack extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            // 虚拟 Activity 与宿主共用同一个 Task。访客把自己退到后台时，
+            // 系统会把整个分屏容器一起送回桌面。
+            return Boolean.TRUE;
+        }
+    }
+
     @ProxyMethod("finishActivity")
     public static class FinishActivity extends MethodHook {
         @Override

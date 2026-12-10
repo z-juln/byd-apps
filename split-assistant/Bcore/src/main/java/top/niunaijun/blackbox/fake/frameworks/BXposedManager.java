@@ -29,10 +29,21 @@ public class BXposedManager extends BlackManager<IBXposedManagerService> {
         return ServiceManager.XPOSED_MANAGER;
     }
 
+    private IBXposedManagerService serviceOrNull() {
+        try {
+            return getService();
+        } catch (Throwable t) {
+            t.printStackTrace();
+            return null;
+        }
+    }
+
     public boolean isXPEnable() {
         try {
-            return getService().isXPEnable();
-        } catch (RemoteException e) {
+            IBXposedManagerService service = serviceOrNull();
+            if (service == null) return false;
+            return service.isXPEnable();
+        } catch (Throwable e) {
             e.printStackTrace();
         }
         return false;
@@ -40,16 +51,20 @@ public class BXposedManager extends BlackManager<IBXposedManagerService> {
 
     public void setXPEnable(boolean enable) {
         try {
-            getService().setXPEnable(enable);
-        } catch (RemoteException e) {
+            IBXposedManagerService service = serviceOrNull();
+            if (service == null) return;
+            service.setXPEnable(enable);
+        } catch (Throwable e) {
             e.printStackTrace();
         }
     }
 
     public boolean isModuleEnable(String packageName) {
         try {
-            return getService().isModuleEnable(packageName);
-        } catch (RemoteException e) {
+            IBXposedManagerService service = serviceOrNull();
+            if (service == null) return false;
+            return service.isModuleEnable(packageName);
+        } catch (Throwable e) {
             e.printStackTrace();
         }
         return false;
@@ -57,16 +72,21 @@ public class BXposedManager extends BlackManager<IBXposedManagerService> {
 
     public void setModuleEnable(String packageName, boolean enable) {
         try {
-            getService().setModuleEnable(packageName, enable);
-        } catch (RemoteException e) {
+            IBXposedManagerService service = serviceOrNull();
+            if (service == null) return;
+            service.setModuleEnable(packageName, enable);
+        } catch (Throwable e) {
             e.printStackTrace();
         }
     }
 
     public List<InstalledModule> getInstalledModules() {
         try {
-            return getService().getInstalledModules();
-        } catch (RemoteException e) {
+            IBXposedManagerService service = serviceOrNull();
+            if (service == null) return Collections.emptyList();
+            List<InstalledModule> modules = service.getInstalledModules();
+            return modules == null ? Collections.emptyList() : modules;
+        } catch (Throwable e) {
             e.printStackTrace();
         }
         return Collections.emptyList();

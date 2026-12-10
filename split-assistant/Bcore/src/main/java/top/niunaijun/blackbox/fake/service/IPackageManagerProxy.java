@@ -20,6 +20,7 @@ import black.android.app.BRActivityThread;
 import black.android.app.BRContextImpl;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.fake.frameworks.VirtualServiceFailure;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
@@ -151,7 +152,15 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             if (!serviceReady(packageName)) {
                 return null;
             }
-            return BlackBoxCore.getBPackageManager().getPackageInfo(packageName, flag, BActivityThread.getUserId());
+            PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName, flag, BActivityThread.getUserId());
+            if (packageInfo != null) {
+                return packageInfo;
+            }
+            // 系统组件（如 WebView）不在虚拟包库里，允许查系统包信息；虚拟包本身不回退。
+            if (AppSystemEnv.isOpenPackage(packageName)) {
+                return method.invoke(who, args);
+            }
+            return null;
         }
     }
 
@@ -173,7 +182,12 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             if (!serviceReady(componentName == null ? null : componentName.getPackageName())) {
                 return null;
             }
-            return BlackBoxCore.getBPackageManager().getProviderInfo(componentName, flags, BActivityThread.getUserId());
+            ProviderInfo providerInfo = BlackBoxCore.getBPackageManager().getProviderInfo(componentName, flags, BActivityThread.getUserId());
+            if (providerInfo != null) return providerInfo;
+            if (AppSystemEnv.isOpenPackage(componentName)) {
+                return method.invoke(who, args);
+            }
+            return null;
         }
     }
 
@@ -186,7 +200,12 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             if (!serviceReady(componentName == null ? null : componentName.getPackageName())) {
                 return null;
             }
-            return BlackBoxCore.getBPackageManager().getReceiverInfo(componentName, flags, BActivityThread.getUserId());
+            ActivityInfo receiverInfo = BlackBoxCore.getBPackageManager().getReceiverInfo(componentName, flags, BActivityThread.getUserId());
+            if (receiverInfo != null) return receiverInfo;
+            if (AppSystemEnv.isOpenPackage(componentName)) {
+                return method.invoke(who, args);
+            }
+            return null;
         }
     }
 
@@ -199,7 +218,12 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             if (!serviceReady(componentName == null ? null : componentName.getPackageName())) {
                 return null;
             }
-            return BlackBoxCore.getBPackageManager().getActivityInfo(componentName, flags, BActivityThread.getUserId());
+            ActivityInfo activityInfo = BlackBoxCore.getBPackageManager().getActivityInfo(componentName, flags, BActivityThread.getUserId());
+            if (activityInfo != null) return activityInfo;
+            if (AppSystemEnv.isOpenPackage(componentName)) {
+                return method.invoke(who, args);
+            }
+            return null;
         }
     }
 
@@ -213,7 +237,12 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             if (!serviceReady(componentName == null ? null : componentName.getPackageName())) {
                 return null;
             }
-            return BlackBoxCore.getBPackageManager().getServiceInfo(componentName, flags, BActivityThread.getUserId());
+            ServiceInfo serviceInfo = BlackBoxCore.getBPackageManager().getServiceInfo(componentName, flags, BActivityThread.getUserId());
+            if (serviceInfo != null) return serviceInfo;
+            if (AppSystemEnv.isOpenPackage(componentName)) {
+                return method.invoke(who, args);
+            }
+            return null;
         }
     }
 
@@ -254,7 +283,14 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             if (!serviceReady(packageName)) {
                 return null;
             }
-            return BlackBoxCore.getBPackageManager().getApplicationInfo(packageName, flags, BActivityThread.getUserId());
+            ApplicationInfo applicationInfo = BlackBoxCore.getBPackageManager().getApplicationInfo(packageName, flags, BActivityThread.getUserId());
+            if (applicationInfo != null) {
+                return applicationInfo;
+            }
+            if (AppSystemEnv.isOpenPackage(packageName)) {
+                return method.invoke(who, args);
+            }
+            return null;
         }
     }
 
