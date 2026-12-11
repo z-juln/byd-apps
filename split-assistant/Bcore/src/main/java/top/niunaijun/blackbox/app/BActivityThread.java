@@ -500,7 +500,14 @@ public class BActivityThread extends IBActivityThread.Stub {
                         "guest.bind.makeApplication.begin",
                         "pkg=" + packageName + " className=" + applicationInfo.className
                 );
+                AppInstrumentation.get().clearCreatedApplication();
                 application = BRLoadedApk.get(loadedApk).makeApplication(false, null);
+                if (application == null) {
+                    application = recoverGuestApplication(loadedApk, packageName);
+                }
+                if (application == null) {
+                    throw new IllegalStateException("makeApplication returned null pkg=" + packageName);
+                }
                 mInitialApplication = application;
                 top.niunaijun.blackbox.utils.GuestDiagLog.log(
                         "guest.bind.makeApplication.ok",
@@ -629,6 +636,35 @@ public class BActivityThread extends IBActivityThread.Stub {
             Binder.restoreCallingIdentity(origId);
             ContentProviderDelegate.init();
         }
+    }
+
+    private Application recoverGuestApplication(Object loadedApk, String packageName) {
+        Application saved = null;
+        try {
+            saved = BRLoadedApk.get(loadedApk).mApplication();
+        } catch (Throwable error) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure(
+                    "guest.bind.makeApplication.recover.saved",
+                    "pkg=" + packageName,
+                    error
+            );
+        }
+        Application created = AppInstrumentation.get().createdApplication();
+        Application recovered = saved != null ? saved : created;
+        top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                "guest.bind.makeApplication.recover",
+                "pkg=" + packageName
+                        + " saved=" + (saved == null ? "null" : saved.getClass().getName())
+                        + " created=" + (created == null ? "null" : created.getClass().getName())
+                        + " used=" + (recovered == null ? "null" : recovered.getClass().getName())
+        );
+        if (recovered != null && saved == null) {
+            try {
+                BRLoadedApk.get(loadedApk)._set_mApplication(recovered);
+            } catch (Throwable ignored) {
+            }
+        }
+        return recovered;
     }
 
     private static List<ProviderInfo> providersForProcess(String processName, List<ProviderInfo> providers) {

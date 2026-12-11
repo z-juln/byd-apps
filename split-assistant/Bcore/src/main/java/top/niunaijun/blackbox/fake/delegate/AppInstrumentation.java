@@ -32,6 +32,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     private static final String TAG = AppInstrumentation.class.getSimpleName();
 
     private static AppInstrumentation sAppInstrumentation;
+    private Application mCreatedApplication;
 
     public static AppInstrumentation get() {
         if (sAppInstrumentation == null) {
@@ -45,6 +46,14 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     }
 
     public AppInstrumentation() {
+    }
+
+    public void clearCreatedApplication() {
+        mCreatedApplication = null;
+    }
+
+    public Application createdApplication() {
+        return mCreatedApplication;
     }
 
     @Override
@@ -124,6 +133,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             ContextCompat.fix(context);
             BActivityThread.currentActivityThread().loadXposed(context);
             Application application = super.newApplication(cl, className, context);
+            mCreatedApplication = application;
             top.niunaijun.blackbox.utils.GuestDiagLog.log(
                     "guest.app.new.ok",
                     "class=" + className + " app=" + (application == null ? "null" : application.getClass().getName())
