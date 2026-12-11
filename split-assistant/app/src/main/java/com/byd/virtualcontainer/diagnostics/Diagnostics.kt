@@ -3,12 +3,19 @@ package com.byd.virtualcontainer.diagnostics
 import android.app.ActivityManager
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Environment
 import android.os.Process
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Display
+import android.view.WindowManager
+import android.webkit.WebView
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.fake.frameworks.BPackageManager
 import java.io.BufferedOutputStream
@@ -149,22 +156,38 @@ object Diagnostics {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val zipName = "split-assistant-diag-$stamp.zip"
         val localZip = File(sourceDir, zipName)
+        val collected = collectDiagnosticFiles(context, sourceDir, zipName)
         ZipOutputStream(BufferedOutputStream(FileOutputStream(localZip))).use { zip ->
-            sourceDir.listFiles()
-                ?.filter { it.isFile && it.name != zipName && !it.name.endsWith(".zip") }
-                ?.forEach { file ->
-                    zip.putNextEntry(ZipEntry(file.name))
+            val index = StringBuilder()
+            index.appendLine("exported=${timestamp()}")
+            collected.forEach { (entry, file) ->
+                runCatching {
+                    zip.putNextEntry(ZipEntry(entry))
                     FileInputStream(file).use { input -> input.copyTo(zip) }
                     zip.closeEntry()
+                    index.appendLine("$entry | ${file.absolutePath} | ${file.length()} | ${file.lastModified()}")
+                }.onFailure {
+                    index.appendLine("$entry | ${file.absolutePath} | skipped ${it.javaClass.simpleName}: ${it.message}")
                 }
-            collectRedirectedCrashes(context).forEach { file ->
-                zip.putNextEntry(ZipEntry("guest-crash/${file.name}"))
-                FileInputStream(file).use { input -> input.copyTo(zip) }
-                zip.closeEntry()
             }
-            // 设备信息快照
             zip.putNextEntry(ZipEntry("device-info.txt"))
             zip.write(deviceInfo(context).toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            index.appendLine("device-info.txt | generated")
+            val exits = processExitDump(context)
+            zip.putNextEntry(ZipEntry("process-exit.txt"))
+            zip.write(exits.toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            index.appendLine("process-exit.txt | generated")
+            val logcat = readOwnLogcat()
+            if (logcat.isNotBlank()) {
+                zip.putNextEntry(ZipEntry("logcat.txt"))
+                zip.write(logcat.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+                index.appendLine("logcat.txt | generated")
+            }
+            zip.putNextEntry(ZipEntry("export-index.txt"))
+            zip.write(index.toString().toByteArray(Charsets.UTF_8))
             zip.closeEntry()
         }
 
@@ -177,23 +200,126 @@ object Diagnostics {
         }
     }
 
-    private fun collectRedirectedCrashes(context: Context): List<File> {
+    private fun collectDiagnosticFiles(
+        context: Context,
+        sourceDir: File,
+        zipName: String,
+    ): List<Pair<String, File>> {
+        val collected = LinkedHashMap<String, Pair<String, File>>()
+        val usedEntries = mutableSetOf<String>()
+
+        fun add(entry: String, file: File) {
+            if (!file.isFile) return
+            if (file.name == zipName || file.name.endsWith(".zip")) return
+            if (file.length() > 8L * 1024 * 1024) return
+            val key = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+            if (collected.containsKey(key)) return
+            var name = entry
+            var suffix = 2
+            while (!usedEntries.add(name)) {
+                name = "$entry.$suffix"
+                suffix += 1
+            }
+            collected[key] = name to file
+        }
+
+        sourceDir.listFiles()
+            ?.filter { it.isFile }
+            ?.forEach { add(it.name, it) }
+
         val roots = listOfNotNull(
-            context.getExternalFilesDir(null),
-            context.filesDir,
-            File(context.getExternalFilesDir(null), "blackbox"),
+            File(context.filesDir, DIR_NAME) to "internal",
+            context.filesDir to "internal-files",
+            context.cacheDir to "internal-cache",
+            context.getExternalFilesDir(null) to "external",
+            context.externalCacheDir to "external-cache",
+            context.filesDir.parentFile?.let { File(it, "blackbox") } to "internal-blackbox",
+            context.getExternalFilesDir(null)?.let { File(it, "blackbox") } to "external-blackbox",
         )
-        val found = mutableListOf<File>()
-        roots.forEach { root ->
-            if (root.exists()) {
-                root.walkTopDown().maxDepth(12).forEach { file ->
-                    if (file.isFile && (file.name.startsWith("crash-") || file.name == "last_crash.txt")) {
-                        found += file
+        roots.forEach rootLoop@{ (root, prefix) ->
+            if (!root.exists()) return@rootLoop
+            root.walkTopDown()
+                .maxDepth(16)
+                .onEnter { dir ->
+                    dir.name != "virtual-apks" &&
+                        dir.name != "lib" &&
+                        dir.name != "oat" &&
+                        !(dir.name == "app" && dir.absolutePath.contains("/blackbox/data/"))
+                }
+                .forEach fileLoop@{ file ->
+                    if (!file.isFile) return@fileLoop
+                    if (!isDiagnosticFile(file)) return@fileLoop
+                    val relative = file.relativeToOrNull(root)?.path ?: file.name
+                    val parentPath = runCatching { file.parentFile?.canonicalPath }.getOrNull()
+                    val sourcePath = runCatching { sourceDir.canonicalPath }.getOrDefault(sourceDir.absolutePath)
+                    val entry = if (prefix == "external" && parentPath == sourcePath) {
+                        file.name
+                    } else {
+                        "$prefix/$relative"
                     }
+                    add(entry, file)
+                }
+        }
+        return collected.values.toList()
+    }
+
+    private fun isDiagnosticFile(file: File): Boolean {
+        if (file.name.startsWith("crash-") ||
+            file.name == "last_crash.txt" ||
+            file.name == "virtual_launch_fail.txt" ||
+            file.name == "guest.log" ||
+            file.name.startsWith("breadcrumb") ||
+            file.name.startsWith("snapshot") ||
+            file.name == "runtime-snapshot.txt"
+        ) {
+            return true
+        }
+        var parent = file.parentFile
+        repeat(16) {
+            if (parent == null) return false
+            if (parent?.name == DIR_NAME) return true
+            parent = parent?.parentFile
+        }
+        return false
+    }
+
+    private fun processExitDump(context: Context): String {
+        if (Build.VERSION.SDK_INT < 30) return "unsupported sdk=${Build.VERSION.SDK_INT}\n"
+        return runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val exits = am.getHistoricalProcessExitReasons(context.packageName, 0, 20)
+            if (exits.isEmpty()) return@runCatching "none\n"
+            buildString {
+                exits.forEachIndexed { index, info ->
+                    appendLine("[$index] process=${info.processName} pid=${info.pid} reason=${info.reason} status=${info.status}")
+                    appendLine("time=${info.timestamp} importance=${info.importance} pss=${info.pss} rss=${info.rss}")
+                    appendLine("description=${info.description}")
+                    val trace = runCatching {
+                        info.traceInputStream?.bufferedReader()?.use { it.readText() }
+                    }.getOrNull()
+                    if (!trace.isNullOrBlank()) {
+                        appendLine("trace:")
+                        appendLine(trace.take(64 * 1024))
+                    }
+                    appendLine()
                 }
             }
-        }
-        return found.distinctBy { it.absolutePath }
+        }.getOrElse { "process exit dump failed: ${it.javaClass.simpleName}: ${it.message}\n" }
+    }
+
+    private fun readOwnLogcat(): String {
+        return runCatching {
+            val process = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-t", "800", "-v", "threadtime"))
+            val text = process.inputStream.bufferedReader().use { it.readText() }
+            process.waitFor()
+            if (text.contains("Permission denied", ignoreCase = true) ||
+                text.contains("not permitted", ignoreCase = true)
+            ) {
+                ""
+            } else {
+                text.takeLast(512 * 1024)
+            }
+        }.getOrDefault("")
     }
 
     private fun copyToDownloads(context: Context, localZip: File, zipName: String): String? {
@@ -279,22 +405,30 @@ object Diagnostics {
     private fun deviceInfo(context: Context): String = buildString {
         val dm = context.resources.displayMetrics
         val cfg = context.resources.configuration
+        val pkgInfo = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }.getOrNull()
+        appendLine("--- app ---")
         appendLine("package=${context.packageName}")
-        appendLine(
-            "version=${
-                runCatching {
-                    context.packageManager.getPackageInfo(context.packageName, 0).versionName
-                }.getOrNull()
-            } code=${
-                runCatching {
-                    context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
-                }.getOrNull()
-            }",
-        )
+        appendLine("version=${pkgInfo?.versionName} code=${pkgInfo?.longVersionCode}")
+        appendLine("targetSdk=${context.applicationInfo.targetSdkVersion} minSdk=${context.applicationInfo.minSdkVersion}")
+        appendLine("debuggable=${(context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0}")
+        appendLine("firstInstall=${pkgInfo?.firstInstallTime} lastUpdate=${pkgInfo?.lastUpdateTime}")
+        appendLine("sourceDir=${context.applicationInfo.sourceDir}")
+        appendLine("process=${processName(context)} pid=${Process.myPid()} uid=${Process.myUid()} user=${Process.myUid() / 100000}")
+
+        appendLine("--- android ---")
         appendLine("sdk=${Build.VERSION.SDK_INT}")
         appendLine("release=${Build.VERSION.RELEASE}")
+        appendLine("releaseOrCodename=${if (Build.VERSION.SDK_INT >= 30) Build.VERSION.RELEASE_OR_CODENAME else Build.VERSION.RELEASE}")
+        appendLine("codename=${Build.VERSION.CODENAME}")
+        appendLine("previewSdk=${Build.VERSION.PREVIEW_SDK_INT}")
         appendLine("incremental=${Build.VERSION.INCREMENTAL}")
         appendLine("securityPatch=${Build.VERSION.SECURITY_PATCH}")
+        appendLine("baseOs=${Build.VERSION.BASE_OS}")
+        appendLine("mediaPerformanceClass=${if (Build.VERSION.SDK_INT >= 31) Build.VERSION.MEDIA_PERFORMANCE_CLASS else "n/a"}")
+
+        appendLine("--- vehicle ---")
         appendLine("brand=${Build.BRAND}")
         appendLine("manufacturer=${Build.MANUFACTURER}")
         appendLine("model=${Build.MODEL}")
@@ -302,17 +436,251 @@ object Diagnostics {
         appendLine("product=${Build.PRODUCT}")
         appendLine("board=${Build.BOARD}")
         appendLine("hardware=${Build.HARDWARE}")
+        appendLine("bootloader=${Build.BOOTLOADER}")
+        appendLine("radio=${runCatching { Build.getRadioVersion() }.getOrNull()}")
+        appendLine("displayId=${Build.DISPLAY}")
+        appendLine("buildId=${Build.ID}")
+        appendLine("buildType=${Build.TYPE}")
+        appendLine("buildTags=${Build.TAGS}")
+        appendLine("buildUser=${Build.USER}")
+        appendLine("buildHost=${Build.HOST}")
+        appendLine("buildTime=${Build.TIME}")
         appendLine("fingerprint=${Build.FINGERPRINT}")
-        appendLine("process=${processName(context)} pid=${Process.myPid()} uid=${Process.myUid()}")
+        appendLine("socManufacturer=${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MANUFACTURER else "n/a"}")
+        appendLine("socModel=${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else "n/a"}")
+        appendLine("sku=${if (Build.VERSION.SDK_INT >= 31) Build.SKU else "n/a"}")
+        appendLine("odmSku=${if (Build.VERSION.SDK_INT >= 31) Build.ODM_SKU else "n/a"}")
+        appendLine("kernel=${System.getProperty("os.version")}")
+        appendLine("kernelDetail=${readFirstLine("/proc/version")}")
+        appendLine("vm=${System.getProperty("java.vm.name")} ${System.getProperty("java.vm.version")}")
+
+        appendLine("--- abi ---")
         appendLine("abi=${Build.SUPPORTED_ABIS.joinToString()}")
         appendLine("abi32=${Build.SUPPORTED_32_BIT_ABIS.joinToString()}")
         appendLine("abi64=${Build.SUPPORTED_64_BIT_ABIS.joinToString()}")
+
+        appendLine("--- display ---")
         appendLine("display=${dm.widthPixels}x${dm.heightPixels} density=${dm.density} dpi=${dm.densityDpi}")
+        appendLine("xdpi=${dm.xdpi} ydpi=${dm.ydpi}")
         appendLine("screenDp=${cfg.screenWidthDp}x${cfg.screenHeightDp} smallest=${cfg.smallestScreenWidthDp} orient=${cfg.orientation}")
+        appendLine("fontScale=${cfg.fontScale} uiMode=${cfg.uiMode} densityDpiCfg=${cfg.densityDpi}")
+        appendLine("locale=${cfg.locales.toLanguageTags()} timezone=${java.util.TimeZone.getDefault().id}")
+        appendLine(displayDump(context))
+        appendLine(windowMetricsDump(context))
+
+        appendLine("--- runtime env ---")
         appendLine("overlay=${Settings.canDrawOverlays(context)}")
         appendLine("selinux=${selinuxState()}")
         appendLine("filesDir=${context.filesDir.absolutePath}")
         appendLine("extFiles=${context.getExternalFilesDir(null)?.absolutePath}")
+        appendLine("cacheDir=${context.cacheDir.absolutePath}")
+        appendLine(webViewDump(context))
+        appendLine(featureDump(context))
+
+        appendLine("--- virtual packages ---")
+        appendLine(virtualPackageDump(context))
+
+        appendLine("--- system properties ---")
+        append(systemPropertyDump())
+    }
+
+    private fun displayDump(context: Context): String {
+        return runCatching {
+            val manager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            manager.displays.joinToString("\n") { display ->
+                val metrics = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                display.getRealMetrics(metrics)
+                val mode = display.mode
+                "display id=${display.displayId} name=${display.name} state=${display.state} " +
+                    "rotation=${display.rotation} refresh=${display.refreshRate} " +
+                    "mode=${mode.physicalWidth}x${mode.physicalHeight}@${mode.refreshRate} " +
+                    "real=${metrics.widthPixels}x${metrics.heightPixels} dpi=${metrics.densityDpi} " +
+                    "flags=${display.flags} default=${display.displayId == Display.DEFAULT_DISPLAY}"
+            }.ifBlank { "displays=none" }
+        }.getOrElse { "displays failed: ${it.javaClass.simpleName}: ${it.message}" }
+    }
+
+    private fun windowMetricsDump(context: Context): String {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= 30) {
+                val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                val current = wm.currentWindowMetrics.bounds
+                val maximum = wm.maximumWindowMetrics.bounds
+                "window current=${current.width()}x${current.height()} max=${maximum.width()}x${maximum.height()}"
+            } else {
+                "window metrics unsupported sdk=${Build.VERSION.SDK_INT}"
+            }
+        }.getOrElse { "window metrics failed: ${it.javaClass.simpleName}: ${it.message}" }
+    }
+
+    private fun webViewDump(context: Context): String {
+        return runCatching {
+            val current = if (Build.VERSION.SDK_INT >= 26) WebView.getCurrentWebViewPackage() else null
+            val names = listOf(
+                "com.google.android.webview",
+                "com.android.webview",
+                "com.android.chrome",
+                "com.google.android.webview.dev",
+            )
+            val installed = names.mapNotNull { name ->
+                packageVersion(context, name)?.let { "$name=$it" }
+            }
+            "webview current=${current?.packageName}:${current?.versionName} installed=${installed.joinToString()}"
+        }.getOrElse { "webview failed: ${it.javaClass.simpleName}: ${it.message}" }
+    }
+
+    private fun featureDump(context: Context): String {
+        return runCatching {
+            val wanted = listOf(
+                PackageManager.FEATURE_AUTOMOTIVE,
+                PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT,
+                PackageManager.FEATURE_PICTURE_IN_PICTURE,
+                PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS,
+                PackageManager.FEATURE_SCREEN_LANDSCAPE,
+                PackageManager.FEATURE_TOUCHSCREEN_MULTITOUCH,
+                "android.software.activities_on_secondary_displays",
+                "android.software.window_magnification",
+            )
+            wanted.joinToString(" ") { feature ->
+                "$feature=${context.packageManager.hasSystemFeature(feature)}"
+            }
+        }.getOrElse { "features failed: ${it.javaClass.simpleName}: ${it.message}" }
+    }
+
+    private fun virtualPackageDump(context: Context): String {
+        return runCatching {
+            val raw = context.getSharedPreferences("virtual_packages", Context.MODE_PRIVATE)
+                .getString("records", "[]")
+                .orEmpty()
+            val array = org.json.JSONArray(raw)
+            if (array.length() == 0) return@runCatching "none"
+            buildString {
+                for (index in 0 until array.length()) {
+                    val item = array.optJSONObject(index) ?: continue
+                    val packageName = item.optString("packageName")
+                    val paths = item.optJSONArray("apkPaths")
+                    val pathText = if (paths == null) {
+                        item.optString("apkPath")
+                    } else {
+                        buildList {
+                            for (pathIndex in 0 until paths.length()) add(paths.optString(pathIndex))
+                        }.joinToString(",")
+                    }
+                    val installed = packageVersion(context, packageName) ?: "not-on-system"
+                    appendLine(
+                        "pkg=$packageName label=${item.optString("label")} version=${item.optString("versionName")} " +
+                            "system=$installed installedAt=${item.optLong("installedAt")} paths=$pathText",
+                    )
+                }
+            }.trimEnd()
+        }.getOrElse { "virtual packages failed: ${it.javaClass.simpleName}: ${it.message}" }
+    }
+
+    private fun packageVersion(context: Context, packageName: String): String? {
+        return runCatching {
+            val info: PackageInfo = context.packageManager.getPackageInfo(packageName, 0)
+            "${info.versionName}/${info.longVersionCode}"
+        }.getOrNull()
+    }
+
+    private fun systemPropertyDump(): String {
+        val known = listOf(
+            "ro.build.display.id",
+            "ro.build.id",
+            "ro.build.version.incremental",
+            "ro.build.version.release",
+            "ro.build.version.sdk",
+            "ro.build.version.security_patch",
+            "ro.build.version.base_os",
+            "ro.build.description",
+            "ro.build.date",
+            "ro.build.date.utc",
+            "ro.build.type",
+            "ro.build.user",
+            "ro.build.host",
+            "ro.build.tags",
+            "ro.build.flavor",
+            "ro.build.characteristics",
+            "ro.build.product",
+            "ro.product.model",
+            "ro.product.brand",
+            "ro.product.name",
+            "ro.product.device",
+            "ro.product.manufacturer",
+            "ro.product.board",
+            "ro.product.locale",
+            "ro.hardware",
+            "ro.bootloader",
+            "ro.boot.hardware",
+            "ro.boot.hardware.sku",
+            "ro.board.platform",
+            "ro.vendor.build.fingerprint",
+            "ro.vendor.build.version.incremental",
+            "ro.vendor.build.date",
+            "ro.odm.build.fingerprint",
+            "ro.system.build.fingerprint",
+            "ro.system.build.version.incremental",
+            "ro.product.vendor.model",
+            "ro.product.vendor.brand",
+            "ro.product.vendor.device",
+            "ro.product.vendor.manufacturer",
+            "gsm.version.baseband",
+            "persist.sys.locale",
+            "ro.byd.version",
+            "ro.build.version.byd",
+        )
+        val values = linkedMapOf<String, String>()
+        known.forEach { key -> values[key] = systemProperty(key) }
+        readGetprop().forEach { (key, value) ->
+            if (isUsefulProperty(key) && value.isNotBlank()) {
+                values[key] = value
+            }
+        }
+        return values.entries.joinToString("\n") { "${it.key}=${it.value}" } + "\n"
+    }
+
+    private fun isUsefulProperty(key: String): Boolean {
+        val lower = key.lowercase(Locale.US)
+        if (listOf("serial", "imei", "meid", "macaddr", "android_id", "bt_addr", "bluetooth_address").any { lower.contains(it) }) {
+            return false
+        }
+        if (lower.startsWith("init.svc") || lower.startsWith("dev.mnt") || lower.startsWith("cache_key")) {
+            return false
+        }
+        return listOf(
+            "byd", "vehicle", "dilink", "ivi", "car.", "firmware", "software",
+            "version", "build.", "display.id", "fingerprint", "incremental",
+            "vendor.build", "odm.build", "system.build", "board.platform",
+            "boot.hardware", "product.vendor", "product.odm",
+        ).any { lower.contains(it) }
+    }
+
+    private fun readGetprop(): Map<String, String> {
+        return runCatching {
+            val process = Runtime.getRuntime().exec(arrayOf("getprop"))
+            val text = process.inputStream.bufferedReader().use { it.readText() }
+            process.waitFor()
+            val result = linkedMapOf<String, String>()
+            text.lineSequence().forEach { line ->
+                val match = Regex("""^\[(.+?)]:\s*\[(.*)]$""").matchEntire(line.trim()) ?: return@forEach
+                result[match.groupValues[1]] = match.groupValues[2]
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun systemProperty(key: String): String {
+        return runCatching {
+            val clazz = Class.forName("android.os.SystemProperties")
+            clazz.getMethod("get", String::class.java, String::class.java).invoke(null, key, "") as String
+        }.getOrDefault("")
+    }
+
+    private fun readFirstLine(path: String): String {
+        return runCatching {
+            File(path).bufferedReader().use { it.readLine().orEmpty() }.take(400)
+        }.getOrElse { "unreadable:${it.javaClass.simpleName}" }
     }
 
     private fun runtimeState(): String = buildString {

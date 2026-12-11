@@ -38,12 +38,55 @@ public class ProxyActivity extends Activity {
         HookManager.get().checkEnv(HCallbackProxy.class);
 //        HookManager.get().checkEnv(AppInstrumentation.class);
 
-        ProxyActivityRecord record = ProxyActivityRecord.create(getIntent());
+        ProxyActivityRecord record;
+        try {
+            record = ProxyActivityRecord.create(getIntent());
+        } catch (Throwable error) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure(
+                    "proxy.record.fail",
+                    "class=" + getClass().getName(),
+                    error
+            );
+            if (error instanceof Error) {
+                throw (Error) error;
+            }
+            if (error instanceof RuntimeException) {
+                throw (RuntimeException) error;
+            }
+            throw new RuntimeException(error);
+        }
+        top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                "proxy.target",
+                "target=" + (record.mTarget == null ? "null" : record.mTarget.getComponent())
+                        + " activity=" + (record.mActivityInfo == null ? "null" : record.mActivityInfo.name)
+                        + " userId=" + record.mUserId
+        );
         if (record.mTarget != null) {
-            record.mTarget.setExtrasClassLoader(BActivityThread.getApplication().getClassLoader());
-            startActivity(record.mTarget);
+            try {
+                record.mTarget.setExtrasClassLoader(BActivityThread.getApplication().getClassLoader());
+                startActivity(record.mTarget);
+                top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                        "proxy.start.ok",
+                        "target=" + record.mTarget.getComponent()
+                );
+            } catch (RuntimeException error) {
+                top.niunaijun.blackbox.utils.GuestDiagLog.logFailure(
+                        "proxy.start.fail",
+                        "target=" + record.mTarget.getComponent(),
+                        error
+                );
+                throw error;
+            } catch (Error error) {
+                top.niunaijun.blackbox.utils.GuestDiagLog.logFailure(
+                        "proxy.start.fail",
+                        "target=" + record.mTarget.getComponent(),
+                        error
+                );
+                throw error;
+            }
             return;
         }
+        top.niunaijun.blackbox.utils.GuestDiagLog.log("proxy.target.missing", "class=" + getClass().getName());
     }
 
     public static class P0 extends ProxyActivity {

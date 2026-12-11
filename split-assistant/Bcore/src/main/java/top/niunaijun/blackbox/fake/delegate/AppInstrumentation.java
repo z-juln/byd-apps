@@ -119,32 +119,79 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     @Override
     public Application newApplication(ClassLoader cl, String className, Context context) throws InstantiationException, IllegalAccessException, ClassNotFoundException {
-        ContextCompat.fix(context);
-        BActivityThread.currentActivityThread().loadXposed(context);
-        return super.newApplication(cl, className, context);
+        top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.app.new.begin", "class=" + className);
+        try {
+            ContextCompat.fix(context);
+            BActivityThread.currentActivityThread().loadXposed(context);
+            Application application = super.newApplication(cl, className, context);
+            top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                    "guest.app.new.ok",
+                    "class=" + className + " app=" + (application == null ? "null" : application.getClass().getName())
+            );
+            return application;
+        } catch (InstantiationException | IllegalAccessException | ClassNotFoundException | RuntimeException error) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.app.new.fail", "class=" + className, error);
+            throw error;
+        } catch (Error error) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.app.new.fail", "class=" + className, error);
+            throw error;
+        }
     }
 
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle, PersistableBundle persistentState) {
-        checkActivity(activity);
-        ContainerWindowConfig.applyBeforeCreate(activity);
-        super.callActivityOnCreate(activity, icicle, persistentState);
-        ContainerWindowConfig.applyAfterCreate(activity);
+        String name = activity == null ? "null" : activity.getClass().getName();
+        top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.activity.create.begin", "activity=" + name);
+        try {
+            checkActivity(activity);
+            ContainerWindowConfig.applyBeforeCreate(activity);
+            super.callActivityOnCreate(activity, icicle, persistentState);
+            ContainerWindowConfig.applyAfterCreate(activity);
+            top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.activity.create.ok", "activity=" + name);
+        } catch (RuntimeException error) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.activity.create.fail", "activity=" + name, error);
+            throw error;
+        } catch (Error error) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.activity.create.fail", "activity=" + name, error);
+            throw error;
+        }
     }
 
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle) {
-        checkActivity(activity);
-        ContainerWindowConfig.applyBeforeCreate(activity);
-        super.callActivityOnCreate(activity, icicle);
-        ContainerWindowConfig.applyAfterCreate(activity);
+        String name = activity == null ? "null" : activity.getClass().getName();
+        top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.activity.create.begin", "activity=" + name);
+        try {
+            checkActivity(activity);
+            ContainerWindowConfig.applyBeforeCreate(activity);
+            super.callActivityOnCreate(activity, icicle);
+            ContainerWindowConfig.applyAfterCreate(activity);
+            top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.activity.create.ok", "activity=" + name);
+        } catch (RuntimeException error) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.activity.create.fail", "activity=" + name, error);
+            throw error;
+        } catch (Error error) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.activity.create.fail", "activity=" + name, error);
+            throw error;
+        }
     }
 
     @Override
     public void callActivityOnResume(Activity activity) {
-        super.callActivityOnResume(activity);
-        ContainerWindowConfig.applyAfterCreate(activity);
-        GuestWorkspaceOverlay.attachOrUpdate(activity);
+        String name = activity == null ? "null" : activity.getClass().getName();
+        top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.activity.resume.begin", "activity=" + name);
+        try {
+            super.callActivityOnResume(activity);
+            ContainerWindowConfig.applyAfterCreate(activity);
+            GuestWorkspaceOverlay.attachOrUpdate(activity);
+            top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.activity.resume.ok", "activity=" + name);
+        } catch (RuntimeException error) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.activity.resume.fail", "activity=" + name, error);
+            throw error;
+        } catch (Error error) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.activity.resume.fail", "activity=" + name, error);
+            throw error;
+        }
     }
 
     @Override
@@ -155,15 +202,51 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     @Override
     public void callApplicationOnCreate(Application app) {
-        checkHCallback();
-        super.callApplicationOnCreate(app);
+        String name = app == null ? "null" : app.getClass().getName();
+        top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.app.onCreate.begin", "app=" + name);
+        try {
+            checkHCallback();
+            super.callApplicationOnCreate(app);
+            top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.app.onCreate.ok", "app=" + name);
+        } catch (RuntimeException error) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.app.onCreate.fail", "app=" + name, error);
+            throw error;
+        } catch (Error error) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.app.onCreate.fail", "app=" + name, error);
+            throw error;
+        }
     }
 
     public Activity newActivity(ClassLoader cl, String className, Intent intent) throws InstantiationException, IllegalAccessException, ClassNotFoundException {
+        top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                "guest.activity.new.begin",
+                "class=" + className + " intent=" + (intent == null ? "null" : intent.getComponent())
+        );
         try {
-            return super.newActivity(cl, className, intent);
+            Activity activity = super.newActivity(cl, className, intent);
+            top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.activity.new.ok", "class=" + className);
+            return activity;
         } catch (ClassNotFoundException e) {
-            return mBaseInstrumentation.newActivity(cl, className, intent);
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.activity.new.fallback", "class=" + className, e);
+            try {
+                Activity activity = mBaseInstrumentation.newActivity(cl, className, intent);
+                top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.activity.new.ok", "class=" + className + " fallback=true");
+                return activity;
+            } catch (Throwable fallbackError) {
+                top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.activity.new.fail", "class=" + className, fallbackError);
+                if (fallbackError instanceof InstantiationException) throw (InstantiationException) fallbackError;
+                if (fallbackError instanceof IllegalAccessException) throw (IllegalAccessException) fallbackError;
+                if (fallbackError instanceof ClassNotFoundException) throw (ClassNotFoundException) fallbackError;
+                if (fallbackError instanceof RuntimeException) throw (RuntimeException) fallbackError;
+                if (fallbackError instanceof Error) throw (Error) fallbackError;
+                throw new RuntimeException(fallbackError);
+            }
+        } catch (InstantiationException | IllegalAccessException | RuntimeException error) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.activity.new.fail", "class=" + className, error);
+            throw error;
+        } catch (Error error) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.activity.new.fail", "class=" + className, error);
+            throw error;
         }
     }
 }

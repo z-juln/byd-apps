@@ -180,30 +180,43 @@ public class BActivityThread extends IBActivityThread.Stub {
     }
 
     public void initProcess(AppConfig appConfig) {
+        String rejectDetail = null;
+        String rejectMessage = null;
         synchronized (mConfigLock) {
             if (this.mAppConfig != null && !this.mAppConfig.packageName.equals(appConfig.packageName)) {
                 // 该进程已被attach
-                throw new RuntimeException("reject init process: " + appConfig.processName + ", this process is : " + this.mAppConfig.processName);
-            }
-            this.mAppConfig = appConfig;
-            IBinder iBinder = asBinder();
-            try {
-                iBinder.linkToDeath(new DeathRecipient() {
-                    @Override
-                    public void binderDied() {
-                        synchronized (mConfigLock) {
-                            try {
-                                iBinder.linkToDeath(this, 0);
-                            } catch (RemoteException ignored) {
+                rejectDetail = "request=" + appConfig.processName + " current=" + this.mAppConfig.processName;
+                rejectMessage = "reject init process: " + appConfig.processName + ", this process is : " + this.mAppConfig.processName;
+            } else {
+                this.mAppConfig = appConfig;
+                IBinder iBinder = asBinder();
+                try {
+                    iBinder.linkToDeath(new DeathRecipient() {
+                        @Override
+                        public void binderDied() {
+                            synchronized (mConfigLock) {
+                                try {
+                                    iBinder.linkToDeath(this, 0);
+                                } catch (RemoteException ignored) {
+                                }
+                                mAppConfig = null;
                             }
-                            mAppConfig = null;
                         }
-                    }
-                }, 0);
-            } catch (RemoteException e) {
-                e.printStackTrace();
+                    }, 0);
+                } catch (RemoteException e) {
+                    e.printStackTrace();
+                }
             }
         }
+        if (rejectMessage != null) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.initProcess.reject", rejectDetail);
+            throw new RuntimeException(rejectMessage);
+        }
+        top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                "guest.initProcess",
+                "pkg=" + appConfig.packageName + " process=" + appConfig.processName
+                        + " userId=" + appConfig.userId + " bpid=" + appConfig.bpid
+        );
     }
 
     public boolean isInit() {
@@ -211,6 +224,11 @@ public class BActivityThread extends IBActivityThread.Stub {
     }
 
     public Service createService(ServiceInfo serviceInfo, IBinder token) {
+        top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                "guest.service.create.begin",
+                "name=" + (serviceInfo == null ? "null" : serviceInfo.name)
+                        + " process=" + (serviceInfo == null ? "null" : serviceInfo.processName)
+        );
         if (!BActivityThread.currentActivityThread().isInit()) {
             BActivityThread.currentActivityThread().bindApplication(serviceInfo.packageName, serviceInfo.processName);
         }
@@ -222,6 +240,11 @@ public class BActivityThread extends IBActivityThread.Stub {
             e.printStackTrace();
             Slog.e(TAG, "Unable to instantiate service " + serviceInfo.name
                     + ": " + e.toString());
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure(
+                    "guest.service.instantiate.fail",
+                    "name=" + serviceInfo.name,
+                    e
+            );
             return null;
         }
 
@@ -241,8 +264,14 @@ public class BActivityThread extends IBActivityThread.Stub {
             );
             ContextCompat.fix(context);
             service.onCreate();
+            top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.service.create.ok", "name=" + serviceInfo.name);
             return service;
         } catch (Exception e) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure(
+                    "guest.service.create.fail",
+                    "name=" + serviceInfo.name,
+                    e
+            );
             throw new RuntimeException(
                     "Unable to create service " + serviceInfo.name
                             + ": " + e.toString(), e);
@@ -303,116 +332,234 @@ public class BActivityThread extends IBActivityThread.Stub {
     }
 
     public synchronized void handleBindApplication(String packageName, String processName) {
-        if (isInit())
+        if (isInit()) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                    "guest.bind.skip",
+                    "already bound pkg=" + packageName + " process=" + processName
+            );
             return;
+        }
         try {
             CrashHandler.create();
         } catch (Throwable ignored) {
         }
 
-        top.niunaijun.blackbox.utils.GuestDiagLog.log(
-                "guest.bind.begin",
-                "pkg=" + packageName + " process=" + processName
-                        + " pmAvailable=" + BlackBoxCore.getBPackageManager().isServiceAvailable()
-                        + " pmReason=" + BlackBoxCore.getBPackageManager().unavailableReason()
-        );
-        PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName, PackageManager.GET_PROVIDERS, BActivityThread.getUserId());
-        if (packageInfo == null || packageInfo.applicationInfo == null) {
-            top.niunaijun.blackbox.utils.GuestDiagLog.log(
-                    "guest.bind.fail",
-                    "packageInfo missing pkg=" + packageName
-            );
-            top.niunaijun.blackbox.fake.frameworks.VirtualServiceFailure.record(
-                    "package_manager",
-                    packageName,
-                    "getPackageInfo returned null during bind"
-            );
-            return;
-        }
-        ApplicationInfo applicationInfo = packageInfo.applicationInfo;
-        top.niunaijun.blackbox.utils.GuestDiagLog.log(
-                "guest.bind.package",
-                "pkg=" + packageName + " sourceDir=" + applicationInfo.sourceDir
-                        + " nativeLib=" + applicationInfo.nativeLibraryDir
-        );
-        if (packageInfo.providers == null) {
-            packageInfo.providers = new ProviderInfo[]{};
-        }
-        mProviders.addAll(Arrays.asList(packageInfo.providers));
-
-        Object boundApplication = BRActivityThread.get(BlackBoxCore.mainThread()).mBoundApplication();
-
-        ensureReadOnlyCodePaths(applicationInfo);
-        Context packageContext = createPackageContext(applicationInfo);
-        sGuestContext = packageContext;
-        Object loadedApk = BRContextImpl.get(packageContext).mPackageInfo();
-        BRLoadedApk.get(loadedApk)._set_mSecurityViolation(false);
-        // fix applicationInfo
-        BRLoadedApk.get(loadedApk)._set_mApplicationInfo(applicationInfo);
-
-        int targetSdkVersion = applicationInfo.targetSdkVersion;
-        if (targetSdkVersion < Build.VERSION_CODES.GINGERBREAD) {
-            StrictMode.ThreadPolicy newPolicy = new StrictMode.ThreadPolicy.Builder(StrictMode.getThreadPolicy()).permitNetwork().build();
-            StrictMode.setThreadPolicy(newPolicy);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            if (targetSdkVersion < Build.VERSION_CODES.N) {
-                StrictModeCompat.disableDeathOnFileUriExposure();
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            WebView.setDataDirectorySuffix(getUserId() + ":" + packageName + ":" + processName);
-        }
-
-        VirtualRuntime.setupRuntime(processName, applicationInfo);
-
-        BRVMRuntime.get(BRVMRuntime.get().getRuntime()).setTargetSdkVersion(applicationInfo.targetSdkVersion);
-        if (BuildCompat.isS()) {
-            BRCompatibility.get().setTargetSdkVersion(applicationInfo.targetSdkVersion);
-        }
-
-        NativeCore.init(Build.VERSION.SDK_INT);
-        assert packageContext != null;
-        IOCore.get().enableRedirect(packageContext);
-
-        AppBindData bindData = new AppBindData();
-        bindData.appInfo = applicationInfo;
-        bindData.processName = processName;
-        bindData.info = loadedApk;
-        bindData.providers = providersForProcess(processName, mProviders);
-
-        ActivityThreadAppBindDataContext activityThreadAppBindData = BRActivityThreadAppBindData.get(boundApplication);
-        activityThreadAppBindData._set_instrumentationName(new ComponentName(bindData.appInfo.packageName, Instrumentation.class.getName()));
-        activityThreadAppBindData._set_appInfo(bindData.appInfo);
-        activityThreadAppBindData._set_info(bindData.info);
-        activityThreadAppBindData._set_processName(bindData.processName);
-        activityThreadAppBindData._set_providers(bindData.providers);
-
-        mBoundApplication = bindData;
-
-        //ssl适配
-        if (BRNetworkSecurityConfigProvider.getRealClass() != null) {
-            Security.removeProvider("AndroidNSSP");
-            BRNetworkSecurityConfigProvider.get().install(packageContext);
-        }
-        Application application;
+        String step = "guest.bind.begin";
         try {
-            onBeforeCreateApplication(packageName, processName, packageContext);
-            application = BRLoadedApk.get(loadedApk).makeApplication(false, null);
-            mInitialApplication = application;
-            BRActivityThread.get(BlackBoxCore.mainThread())._set_mInitialApplication(mInitialApplication);
-            ContextCompat.fix((Context) BRActivityThread.get(BlackBoxCore.mainThread()).getSystemContext());
-            ContextCompat.fix(mInitialApplication);
-            installProviders(mInitialApplication, bindData.processName, bindData.providers);
+            top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                    "guest.bind.begin",
+                    "pkg=" + packageName + " process=" + processName
+                            + " pmAvailable=" + BlackBoxCore.getBPackageManager().isServiceAvailable()
+                            + " pmReason=" + BlackBoxCore.getBPackageManager().unavailableReason()
+            );
+            step = "guest.bind.package";
+            PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName, PackageManager.GET_PROVIDERS, BActivityThread.getUserId());
+            if (packageInfo == null || packageInfo.applicationInfo == null) {
+                top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                        "guest.bind.fail",
+                        "packageInfo missing pkg=" + packageName
+                );
+                top.niunaijun.blackbox.fake.frameworks.VirtualServiceFailure.record(
+                        "package_manager",
+                        packageName,
+                        "getPackageInfo returned null during bind"
+                );
+                return;
+            }
+            ApplicationInfo applicationInfo = packageInfo.applicationInfo;
+            top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                    "guest.bind.package",
+                    "pkg=" + packageName + " sourceDir=" + applicationInfo.sourceDir
+                            + " nativeLib=" + applicationInfo.nativeLibraryDir
+                            + " className=" + applicationInfo.className
+                            + " targetSdk=" + applicationInfo.targetSdkVersion
+                            + " flags=" + applicationInfo.flags
+            );
+            if (packageInfo.providers == null) {
+                packageInfo.providers = new ProviderInfo[]{};
+            }
+            mProviders.addAll(Arrays.asList(packageInfo.providers));
+            top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                    "guest.bind.providers",
+                    "pkg=" + packageName + " count=" + mProviders.size()
+            );
 
-            onBeforeApplicationOnCreate(packageName, processName, application);
-            AppInstrumentation.get().callApplicationOnCreate(application);
-            onAfterApplicationOnCreate(packageName, processName, application);
+            step = "guest.bind.boundApplication";
+            Object boundApplication = BRActivityThread.get(BlackBoxCore.mainThread()).mBoundApplication();
+            top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                    "guest.bind.boundApplication",
+                    "pkg=" + packageName + " present=" + (boundApplication != null)
+            );
 
-            HookManager.get().checkEnv(HCallbackProxy.class);
-        } catch (Exception e) {
-            e.printStackTrace();
-            throw new RuntimeException("Unable to makeApplication", e);
+            step = "guest.bind.readonly";
+            ensureReadOnlyCodePaths(applicationInfo);
+            top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.bind.readonly", "pkg=" + packageName);
+
+            step = "guest.bind.context";
+            Context packageContext = createPackageContext(applicationInfo);
+            sGuestContext = packageContext;
+            top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                    "guest.bind.context",
+                    "pkg=" + packageName + " created=" + (packageContext != null)
+                            + " class=" + (packageContext == null ? "null" : packageContext.getClass().getName())
+            );
+            if (packageContext == null) {
+                throw new IllegalStateException("createPackageContext returned null pkg=" + packageName);
+            }
+            step = "guest.bind.loadedApk";
+            Object loadedApk = BRContextImpl.get(packageContext).mPackageInfo();
+            BRLoadedApk.get(loadedApk)._set_mSecurityViolation(false);
+            // fix applicationInfo
+            BRLoadedApk.get(loadedApk)._set_mApplicationInfo(applicationInfo);
+            top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                    "guest.bind.loadedApk",
+                    "pkg=" + packageName + " present=" + (loadedApk != null)
+            );
+
+            int targetSdkVersion = applicationInfo.targetSdkVersion;
+            if (targetSdkVersion < Build.VERSION_CODES.GINGERBREAD) {
+                StrictMode.ThreadPolicy newPolicy = new StrictMode.ThreadPolicy.Builder(StrictMode.getThreadPolicy()).permitNetwork().build();
+                StrictMode.setThreadPolicy(newPolicy);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                if (targetSdkVersion < Build.VERSION_CODES.N) {
+                    StrictModeCompat.disableDeathOnFileUriExposure();
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                step = "guest.bind.webview";
+                top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                        "guest.bind.webview.begin",
+                        "pkg=" + packageName + " suffix=" + getUserId() + ":" + packageName + ":" + processName
+                );
+                WebView.setDataDirectorySuffix(getUserId() + ":" + packageName + ":" + processName);
+                top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.bind.webview.ok", "pkg=" + packageName);
+            }
+
+            step = "guest.bind.runtime";
+            VirtualRuntime.setupRuntime(processName, applicationInfo);
+            top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                    "guest.bind.runtime",
+                    "pkg=" + packageName + " process=" + processName
+            );
+
+            step = "guest.bind.targetSdk";
+            BRVMRuntime.get(BRVMRuntime.get().getRuntime()).setTargetSdkVersion(applicationInfo.targetSdkVersion);
+            if (BuildCompat.isS()) {
+                BRCompatibility.get().setTargetSdkVersion(applicationInfo.targetSdkVersion);
+            }
+            top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                    "guest.bind.targetSdk",
+                    "pkg=" + packageName + " targetSdk=" + applicationInfo.targetSdkVersion
+            );
+
+            step = "guest.bind.native";
+            top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.bind.native.begin", "pkg=" + packageName + " sdk=" + Build.VERSION.SDK_INT);
+            NativeCore.init(Build.VERSION.SDK_INT);
+            top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.bind.native.ok", "pkg=" + packageName);
+
+            step = "guest.bind.redirect";
+            top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.bind.redirect.begin", "pkg=" + packageName);
+            IOCore.get().enableRedirect(packageContext);
+            top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.bind.redirect.ok", "pkg=" + packageName);
+
+            step = "guest.bind.bindData";
+            AppBindData bindData = new AppBindData();
+            bindData.appInfo = applicationInfo;
+            bindData.processName = processName;
+            bindData.info = loadedApk;
+            bindData.providers = providersForProcess(processName, mProviders);
+
+            ActivityThreadAppBindDataContext activityThreadAppBindData = BRActivityThreadAppBindData.get(boundApplication);
+            activityThreadAppBindData._set_instrumentationName(new ComponentName(bindData.appInfo.packageName, Instrumentation.class.getName()));
+            activityThreadAppBindData._set_appInfo(bindData.appInfo);
+            activityThreadAppBindData._set_info(bindData.info);
+            activityThreadAppBindData._set_processName(bindData.processName);
+            activityThreadAppBindData._set_providers(bindData.providers);
+
+            mBoundApplication = bindData;
+            top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                    "guest.bind.bindData",
+                    "pkg=" + packageName + " processProviders=" + bindData.providers.size()
+            );
+
+            //ssl适配
+            if (BRNetworkSecurityConfigProvider.getRealClass() != null) {
+                step = "guest.bind.ssl";
+                Security.removeProvider("AndroidNSSP");
+                BRNetworkSecurityConfigProvider.get().install(packageContext);
+                top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.bind.ssl", "pkg=" + packageName);
+            }
+            Application application;
+            try {
+                step = "guest.bind.beforeCreateApplication";
+                top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.bind.beforeCreateApplication", "pkg=" + packageName);
+                onBeforeCreateApplication(packageName, processName, packageContext);
+                step = "guest.bind.makeApplication";
+                top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                        "guest.bind.makeApplication.begin",
+                        "pkg=" + packageName + " className=" + applicationInfo.className
+                );
+                application = BRLoadedApk.get(loadedApk).makeApplication(false, null);
+                mInitialApplication = application;
+                top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                        "guest.bind.makeApplication.ok",
+                        "pkg=" + packageName + " app=" + (application == null ? "null" : application.getClass().getName())
+                );
+                BRActivityThread.get(BlackBoxCore.mainThread())._set_mInitialApplication(mInitialApplication);
+                ContextCompat.fix((Context) BRActivityThread.get(BlackBoxCore.mainThread()).getSystemContext());
+                ContextCompat.fix(mInitialApplication);
+                step = "guest.bind.installProviders";
+                top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                        "guest.bind.installProviders.begin",
+                        "pkg=" + packageName + " count=" + bindData.providers.size()
+                );
+                installProviders(mInitialApplication, bindData.processName, bindData.providers);
+                top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.bind.installProviders.ok", "pkg=" + packageName);
+
+                step = "guest.bind.applicationOnCreate";
+                onBeforeApplicationOnCreate(packageName, processName, application);
+                top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.bind.applicationOnCreate.begin", "pkg=" + packageName);
+                AppInstrumentation.get().callApplicationOnCreate(application);
+                top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.bind.applicationOnCreate.ok", "pkg=" + packageName);
+                onAfterApplicationOnCreate(packageName, processName, application);
+
+                step = "guest.bind.checkEnv";
+                top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.bind.checkEnv.begin", "pkg=" + packageName);
+                HookManager.get().checkEnv(HCallbackProxy.class);
+                top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.bind.checkEnv.ok", "pkg=" + packageName);
+                top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.bind.done", "pkg=" + packageName + " process=" + processName);
+            } catch (Exception e) {
+                e.printStackTrace();
+                top.niunaijun.blackbox.utils.GuestDiagLog.logFailure(
+                        "guest.bind.fail",
+                        "step=" + step + " pkg=" + packageName + " process=" + processName,
+                        e
+                );
+                throw new RuntimeException("Unable to makeApplication", e);
+            }
+        } catch (RuntimeException e) {
+            if (e.getMessage() == null || !e.getMessage().startsWith("Unable to makeApplication")) {
+                top.niunaijun.blackbox.utils.GuestDiagLog.logFailure(
+                        "guest.bind.fail",
+                        "step=" + step + " pkg=" + packageName + " process=" + processName,
+                        e
+                );
+            }
+            throw e;
+        } catch (Throwable e) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure(
+                    "guest.bind.fail",
+                    "step=" + step + " pkg=" + packageName + " process=" + processName,
+                    e
+            );
+            if (e instanceof RuntimeException) {
+                throw (RuntimeException) e;
+            }
+            if (e instanceof Error) {
+                throw (Error) e;
+            }
+            throw new RuntimeException("Unable to bind application at " + step, e);
         }
     }
 
@@ -444,6 +591,11 @@ public class BActivityThread extends IBActivityThread.Stub {
                     Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
         } catch (Exception e) {
             e.printStackTrace();
+            top.niunaijun.blackbox.utils.GuestDiagLog.logFailure(
+                    "guest.bind.context.fail",
+                    "pkg=" + (info == null ? "null" : info.packageName),
+                    e
+            );
         }
         return null;
     }
@@ -454,9 +606,23 @@ public class BActivityThread extends IBActivityThread.Stub {
             for (ProviderInfo providerInfo : provider) {
                 try {
                     if (shouldInstallProvider(processName, providerInfo)) {
+                        top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                                "guest.bind.provider.begin",
+                                "process=" + processName + " name=" + providerInfo.name
+                                        + " authority=" + providerInfo.authority
+                        );
                         installProvider(BlackBoxCore.mainThread(), context, providerInfo, null);
+                        top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                                "guest.bind.provider.ok",
+                                "process=" + processName + " name=" + providerInfo.name
+                        );
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable error) {
+                    top.niunaijun.blackbox.utils.GuestDiagLog.logFailure(
+                            "guest.bind.provider.fail",
+                            "process=" + processName + " name=" + (providerInfo == null ? "null" : providerInfo.name),
+                            error
+                    );
                 }
             }
         } finally {

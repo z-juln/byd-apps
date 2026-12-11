@@ -222,9 +222,22 @@ public class BlackBoxCore extends ClientConfiguration {
     public Intent prepareLaunchApkIntent(String packageName, int userId) {
         Intent launchIntentForPackage = getBPackageManager().getLaunchIntentForPackage(packageName, userId);
         if (launchIntentForPackage == null) {
+            top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                    "guest.launch.intent.missing",
+                    "pkg=" + packageName + " userId=" + userId
+            );
             return null;
         }
-        return getBActivityManager().prepareLaunchIntent(launchIntentForPackage, userId);
+        top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                "guest.launch.intent",
+                "pkg=" + packageName + " component=" + launchIntentForPackage.getComponent()
+        );
+        Intent prepared = getBActivityManager().prepareLaunchIntent(launchIntentForPackage, userId);
+        top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                "guest.launch.intent.prepared",
+                "pkg=" + packageName + " component=" + (prepared == null ? "null" : prepared.getComponent())
+        );
+        return prepared;
     }
 
     public boolean isInstalled(String packageName, int userId) {

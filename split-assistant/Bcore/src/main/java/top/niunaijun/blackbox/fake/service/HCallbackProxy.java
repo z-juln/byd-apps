@@ -101,6 +101,11 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
                 return false;
             } catch (Throwable t) {
                 t.printStackTrace();
+                top.niunaijun.blackbox.utils.GuestDiagLog.logFailure(
+                        "guest.handler.fail",
+                        "what=" + msg.what,
+                        t
+                );
                 return false;
             } finally {
                 mBeing.set(false);
@@ -152,8 +157,22 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
 
         ProxyActivityRecord stubRecord = ProxyActivityRecord.create(intent);
         ActivityInfo activityInfo = stubRecord.mActivityInfo;
+        top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                "guest.launch.handle",
+                "component=" + intent.getComponent()
+                        + " target=" + (stubRecord.mTarget == null ? "null" : stubRecord.mTarget.getComponent())
+                        + " activity=" + (activityInfo == null ? "null" : activityInfo.name)
+                        + " process=" + (activityInfo == null ? "null" : activityInfo.processName)
+                        + " appConfig=" + (BActivityThread.getAppConfig() != null)
+                        + " bound=" + BActivityThread.currentActivityThread().isInit()
+        );
         if (activityInfo != null) {
             if (BActivityThread.getAppConfig() == null) {
+                top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                        "guest.launch.restart",
+                        "pkg=" + activityInfo.packageName + " process=" + activityInfo.processName
+                                + " userId=" + stubRecord.mUserId
+                );
                 BlackBoxCore.getBActivityManager().restartProcess(activityInfo.packageName, activityInfo.processName, stubRecord.mUserId);
 
                 Intent launchIntentForPackage = BlackBoxCore.getBPackageManager().getLaunchIntentForPackage(activityInfo.packageName, stubRecord.mUserId);
@@ -172,12 +191,25 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
             }
             // bind
             if (!BActivityThread.currentActivityThread().isInit()) {
+                top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                        "guest.launch.bind",
+                        "pkg=" + activityInfo.packageName + " process=" + activityInfo.processName
+                );
                 BActivityThread.currentActivityThread().bindApplication(activityInfo.packageName,
                         activityInfo.processName);
+                top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                        "guest.launch.bind.return",
+                        "pkg=" + activityInfo.packageName + " bound=" + BActivityThread.currentActivityThread().isInit()
+                );
                 return true;
             }
 
             int taskId = BRIActivityManager.get(BRActivityManagerNative.get().getDefault()).getTaskForActivity(token, false);
+            top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                    "guest.launch.rewrite",
+                    "pkg=" + activityInfo.packageName + " activity=" + activityInfo.name
+                            + " taskId=" + taskId + " target=" + (stubRecord.mTarget == null ? "null" : stubRecord.mTarget.getComponent())
+            );
             BlackBoxCore.getBActivityManager().onActivityCreated(taskId, token, stubRecord.mActivityRecord);
 
             if (BuildCompat.isS()) {
@@ -193,14 +225,26 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
                 launchActivityItemContext._set_mInfo(activityInfo);
 
                 checkActivityClient();
+                top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                        "guest.launch.rewrite.ok",
+                        "pkg=" + activityInfo.packageName + " activity=" + activityInfo.name
+                );
             } else if (BuildCompat.isPie()) {
                 LaunchActivityItemContext launchActivityItemContext = BRLaunchActivityItem.get(r);
                 launchActivityItemContext._set_mIntent(stubRecord.mTarget);
                 launchActivityItemContext._set_mInfo(activityInfo);
+                top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                        "guest.launch.rewrite.ok",
+                        "pkg=" + activityInfo.packageName + " activity=" + activityInfo.name + " sdk=pie"
+                );
             } else {
                 ActivityThreadActivityClientRecordContext clientRecordContext = BRActivityThreadActivityClientRecord.get(r);
                 clientRecordContext._set_intent(stubRecord.mTarget);
                 clientRecordContext._set_activityInfo(activityInfo);
+                top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                        "guest.launch.rewrite.ok",
+                        "pkg=" + activityInfo.packageName + " activity=" + activityInfo.name + " sdk=legacy"
+                );
             }
         }
         return false;
@@ -217,7 +261,31 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
                 Slog.d(TAG, "handleCreateService: " + data);
                 Intent intent = new Intent();
                 intent.setComponent(new ComponentName(appPackageName, serviceInfo.name));
-                BlackBoxCore.getBActivityManager().startService(intent, null, false, BActivityThread.getUserId());
+                top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                        "guest.service.handle",
+                        "pkg=" + appPackageName + " name=" + serviceInfo.name + " process=" + serviceInfo.processName
+                );
+                try {
+                    BlackBoxCore.getBActivityManager().startService(intent, null, false, BActivityThread.getUserId());
+                    top.niunaijun.blackbox.utils.GuestDiagLog.log(
+                            "guest.service.handle.ok",
+                            "pkg=" + appPackageName + " name=" + serviceInfo.name
+                    );
+                } catch (RuntimeException error) {
+                    top.niunaijun.blackbox.utils.GuestDiagLog.logFailure(
+                            "guest.service.handle.fail",
+                            "pkg=" + appPackageName + " name=" + serviceInfo.name,
+                            error
+                    );
+                    throw error;
+                } catch (Error error) {
+                    top.niunaijun.blackbox.utils.GuestDiagLog.logFailure(
+                            "guest.service.handle.fail",
+                            "pkg=" + appPackageName + " name=" + serviceInfo.name,
+                            error
+                    );
+                    throw error;
+                }
                 return true;
             }
         }
