@@ -21859,4 +21859,4 @@ commit & push，@split-assistant/TODO.md 也一起
 
 相关命令：`./gradlew :app:assembleDebug --offline` 成功。调试包已复制到 `/Users/juln/Downloads/split-assistant-0.0.5-alpha.apk`，包名 `com.byd.splitassistant`，`versionName=0.0.5-alpha`，`versionCode=7`。这次没有改代码。
 
-本次提交包含此前尚未提交的解锁查询修复、启动失败收回、落地预览修复、关闭一侧后的黑屏修复，以及这次的问题记录。
+本次提交包含此前尚未提交的解锁查询修复、启动失败收回、落地预览修复、关闭一侧后的黑屏修复，以及这次的问题记录。提交为 `9f19fc1`。

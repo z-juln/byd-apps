@@ -8,7 +8,7 @@
 
 - 仓库：`https://github.com/z-juln/byd-apps.git`
 - 分支：`master`
-- 最新提交：见本次提交。提交前的基线是 `d971d2f` 文档：[root] 保存 Agent 对话记录并约定后续自动追加
+- 最新提交：`9f19fc1` 修复：[split-assistant] 子应用启动失败后收回分屏，并保存换机前的问题记录
 - 应用：`split-assistant`，包名 `com.byd.splitassistant`
 - 版本仍是 `0.0.5-alpha`，`versionCode = 7`。未要求升版本，也未打 tag、未发 GitHub release。
 - 最近交付的安装包：`/Users/juln/Downloads/split-assistant-0.0.5-alpha.apk`。这是本机路径，换电脑后需要重新编译，或从这台机器拷走。包内版本是 `0.0.5-alpha`，`versionCode=7`。
