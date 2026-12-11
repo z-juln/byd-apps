@@ -543,6 +543,11 @@ public class BActivityThread extends IBActivityThread.Stub {
                         "step=" + step + " pkg=" + packageName + " process=" + processName,
                         e
                 );
+                top.niunaijun.blackbox.fake.frameworks.VirtualServiceFailure.record(
+                        "guest.bind",
+                        packageName,
+                        e.getClass().getSimpleName() + ": " + e.getMessage()
+                );
                 throw new RuntimeException("Unable to makeApplication", e);
             }
         } catch (RuntimeException e) {

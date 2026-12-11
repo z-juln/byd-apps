@@ -70,6 +70,8 @@ class DualPaneTaskFragmentManager(
     private var pendingRatio: WorkspaceRatio = WorkspaceRatio.HALF
     @Volatile private var lastPrimaryGuestActivityToken: IBinder? = null
     @Volatile private var lastFragmentCreateUptimeMs: Long = 0L
+    private val lastTokenByPackage = ConcurrentHashMap<String, IBinder>()
+    private val activityPackages = ConcurrentHashMap<IBinder, String>()
 
     fun isSupported(): Boolean = Build.VERSION.SDK_INT >= 32
 
@@ -376,6 +378,10 @@ class DualPaneTaskFragmentManager(
      */
     fun onGuestActivityReady(activityToken: IBinder, packageName: String) {
         Log.i(TAG, "onGuestActivityReady pkg=$packageName allowOther=$allowGuestInOtherPane")
+        if (packageName.isNotBlank()) {
+            lastTokenByPackage[packageName] = activityToken
+            activityPackages[activityToken] = packageName
+        }
         if (allowGuestInOtherPane) {
             // A width change recreates the primary guest. That ready event must not replace
             // the other-pane token, or fullscreen promotion reparents the primary activity
@@ -660,7 +666,11 @@ class DualPaneTaskFragmentManager(
      * @return true if layout was applied (caller should not relaunch); false if no guest
      *         activity was found and the caller may need to launch one.
      */
-    fun restoreSplitShowingPicker(side: SplitSide, ratio: WorkspaceRatio): Boolean {
+    fun restoreSplitShowingPicker(
+        side: SplitSide,
+        ratio: WorkspaceRatio,
+        keepPackage: String? = null,
+    ): Boolean {
         if (ratio.isFullScreen) return false
         val org = organizer ?: return false
         val ownerToken = getHostActivityToken() ?: return false
@@ -684,36 +694,74 @@ class DualPaneTaskFragmentManager(
             }
             setFragmentWindowingMode(wct, otherToken, WINDOWING_MODE_MULTI_WINDOW)
 
-            // Any non-host activity currently stacked on the picker pane must move back to primary.
             val primaryMembers = fragmentActivities[primaryToken].orEmpty()
-            val strayGuests = fragmentActivities[otherToken].orEmpty()
-                .filter { it != ownerToken && it !in primaryMembers }
-                .ifEmpty {
-                    listOfNotNull(lastOtherGuestActivityToken).filter { it !in primaryMembers }
-                }
+            val otherMembers = fragmentActivities[otherToken].orEmpty()
+            val survivor = survivorToken(keepPackage)
+            val strayGuests = if (survivor != null) {
+                if (survivor in primaryMembers) emptyList() else listOf(survivor)
+            } else {
+                // Any non-host activity currently stacked on the picker pane must move back to primary.
+                // Skip a token that belongs to a different package, which can be the pane that just closed.
+                otherMembers
+                    .filter { it != ownerToken && it !in primaryMembers }
+                    .filter { token ->
+                        val pkg = activityPackages[token]
+                        keepPackage == null || pkg == null || pkg == keepPackage
+                    }
+                    .ifEmpty {
+                        listOfNotNull(lastOtherGuestActivityToken).filter { token ->
+                            token !in primaryMembers && (
+                                keepPackage == null ||
+                                    lastOtherGuestPackage == keepPackage ||
+                                    activityPackages[token] == keepPackage
+                                )
+                        }
+                    }
+            }
             strayGuests.forEach { guestToken ->
-                Log.i(TAG, "Reparenting guest from picker pane back to primary")
+                Log.i(TAG, "Reparenting guest from picker pane back to primary pkg=${activityPackages[guestToken]}")
                 wct.reparentActivityToTaskFragment(primaryToken, guestToken)
             }
             if (strayGuests.isNotEmpty()) {
+                lastPrimaryGuestActivityToken = strayGuests.last()
                 lastOtherGuestActivityToken = null
+            }
+
+            // The picker must sit in the opposite pane. If the host is still under the
+            // surviving guest, moving that guest away reveals it. If the host itself is
+            // listed in the primary pane, put it back on the picker pane.
+            if (ownerToken in primaryMembers && ownerToken !in otherMembers) {
+                Log.i(TAG, "restoreSplitShowingPicker: moving picker back to the other pane")
+                wct.reparentActivityToTaskFragment(otherToken, ownerToken)
             }
 
             setFragmentBounds(wct, otherToken, otherRect)
             // Picker on the opposite side — keep adjacent cleared until a second guest launches.
             runCatching { wct.clearAdjacentTaskFragments(primaryToken) }
             applyWct(org, wct)
+            runCatching {
+                hostActivity.window.decorView.visibility = View.VISIBLE
+                hostActivity.window.decorView.requestLayout()
+            }
 
             val primaryGuests = fragmentActivities[primaryToken].orEmpty().count { it != ownerToken }
             val hadGuest = strayGuests.isNotEmpty() || primaryGuests > 0 || !needCreatePrimary
             Log.i(
                 TAG,
-                "restoreSplitShowingPicker needCreate=$needCreatePrimary stray=${strayGuests.size} primaryGuests=$primaryGuests hadGuest=$hadGuest",
+                "restoreSplitShowingPicker needCreate=$needCreatePrimary stray=${strayGuests.size} primaryGuests=$primaryGuests hadGuest=$hadGuest keep=$keepPackage",
             )
             hadGuest
         }.onFailure {
             Log.e(TAG, "restoreSplitShowingPicker failed", it)
         }.getOrDefault(false)
+    }
+
+    private fun survivorToken(keepPackage: String?): IBinder? {
+        if (keepPackage.isNullOrBlank()) return null
+        lastTokenByPackage[keepPackage]?.let { return it }
+        if (lastOtherGuestPackage == keepPackage) return lastOtherGuestActivityToken
+        if (primaryGuestPackage == keepPackage) return lastPrimaryGuestActivityToken
+        return null
     }
 
     fun updateLayout(

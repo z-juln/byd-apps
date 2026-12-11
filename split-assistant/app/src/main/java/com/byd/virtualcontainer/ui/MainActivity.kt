@@ -12,6 +12,8 @@ import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.os.Build
 import android.os.Bundle
 import android.text.SpannableString
@@ -88,6 +90,11 @@ class MainActivity : AppCompatActivity() {
      */
     private var launchInFlightPkg: String? = null
     private val clearLaunchLockRunnable = Runnable { clearLaunchLock() }
+    private var lastRecoveredGuestExitAt = 0L
+    private var launchStartedAt = 0L
+    private var guestFailureDialogShowing = false
+    private var guestWatchPosted = false
+    private var pendingLaunchPackage: String? = null
 
     private fun currentMode(): WorkspaceMode = when {
         primaryAppPkg == null -> WorkspaceMode.Empty
@@ -897,7 +904,7 @@ class MainActivity : AppCompatActivity() {
         primaryAppPkg?.let { pkg ->
             memoryStore.save(pkg, AppWindowMemory(side = primaryAppSide, ratio = primaryAppRatio))
         }
-        dualPaneManager.restoreSplitShowingPicker(primaryAppSide, primaryAppRatio)
+        dualPaneManager.restoreSplitShowingPicker(primaryAppSide, primaryAppRatio, primaryAppPkg)
         // Re-apply bounds via updateLayout — restore alone can no-op when wcToken is stale
         // after a fullscreen stretch of both panes.
         syncWorkspaceAndApplySplit()
@@ -913,6 +920,12 @@ class MainActivity : AppCompatActivity() {
             primaryAppSide.id,
             secondaryAppPkg.orEmpty(),
         )
+    }
+
+    private fun stopGuestPackage(packageName: String) {
+        runCatching {
+            top.niunaijun.blackbox.BlackBoxCore.get().stopPackage(packageName, 0)
+        }
     }
 
     private fun closeGuestApp(packageName: String) {
@@ -1007,7 +1020,11 @@ class MainActivity : AppCompatActivity() {
                     primaryAppSide = keptSide
                     primaryAppRatio = keptRatio
                     dualPaneManager.allowGuestInOtherPane = false
-                    dualPaneManager.restoreSplitShowingPicker(primaryAppSide, primaryAppRatio)
+                    dualPaneManager.restoreSplitShowingPicker(
+                        primaryAppSide,
+                        primaryAppRatio,
+                        primaryAppPkg,
+                    )
                     syncWorkspaceAndApplySplit()
                 } else {
                     primaryAppPkg = null
@@ -1037,29 +1054,167 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::gridApps.isInitialized) {
+            gridApps.post { recoverAfterGuestFailure(null) }
+        }
+    }
+
     private fun scheduleLaunchFailureCheck(packageName: String) {
+        launchStartedAt = System.currentTimeMillis()
+        pendingLaunchPackage = packageName
+        top.niunaijun.blackbox.fake.frameworks.VirtualLaunchProgress.clear(this, packageName)
+        top.niunaijun.blackbox.fake.frameworks.VirtualServiceFailure.consume(this)
+        watchGuestFailures()
         gridApps.postDelayed({
             if (isFinishing || isDestroyed) return@postDelayed
-            val failure = top.niunaijun.blackbox.fake.frameworks.VirtualServiceFailure.consume(this)
-                ?: return@postDelayed
-            Diagnostics.breadcrumb("launch.fail", "$packageName | $failure")
-            if (primaryAppPkg == packageName) primaryAppPkg = null
-            if (secondaryAppPkg == packageName) secondaryAppPkg = null
-            clearLaunchLock()
-            renderGrid()
-            showLaunchError(IllegalStateException("虚拟启动失败：$failure"))
-        }, 900)
+            if (pendingLaunchPackage != packageName) return@postDelayed
+            if (packageName != primaryAppPkg && packageName != secondaryAppPkg) return@postDelayed
+            if (top.niunaijun.blackbox.fake.frameworks.VirtualLaunchProgress.shownSince(
+                    this,
+                    packageName,
+                    launchStartedAt,
+                )
+            ) {
+                return@postDelayed
+            }
+            recoverAfterGuestFailure(packageName, "启动后没有出现页面")
+        }, 18_000L)
+        val delays = longArrayOf(900L, 2500L, 4500L, 8000L, 12000L)
+        for (delay in delays) {
+            gridApps.postDelayed({
+                if (isFinishing || isDestroyed) return@postDelayed
+                recoverAfterGuestFailure(packageName)
+            }, delay)
+        }
         gridApps.postDelayed({
             if (isFinishing || isDestroyed) return@postDelayed
             Diagnostics.snapshot(this, "after-launch-$packageName")
         }, 1200)
     }
 
+    private fun watchGuestFailures() {
+        if (guestWatchPosted || !::gridApps.isInitialized) return
+        guestWatchPosted = true
+        gridApps.postDelayed(object : Runnable {
+            override fun run() {
+                if (isFinishing || isDestroyed) {
+                    guestWatchPosted = false
+                    return
+                }
+                if (primaryAppPkg != null || secondaryAppPkg != null) {
+                    recoverAfterGuestFailure(null)
+                    gridApps.postDelayed(this, 800L)
+                } else {
+                    guestWatchPosted = false
+                }
+            }
+        }, 800L)
+    }
+
+    /**
+     * Guest crash must not leave the split panes behind. Restore the picker and
+     * tell the user which launch failed.
+     */
+    private fun recoverAfterGuestFailure(expectedPackage: String?, forcedReason: String? = null) {
+        val failure = top.niunaijun.blackbox.fake.frameworks.VirtualServiceFailure.consume(this)
+        val crashed = recentGuestCrash()
+        val launchFailure = failure != null && (
+            failure.contains("service=guest.activity") ||
+                failure.contains("service=guest.bind") ||
+                failure.contains("service=guest ") ||
+                (launchStartedAt > 0L && System.currentTimeMillis() - launchStartedAt < 12_000L)
+            )
+        if (forcedReason == null && !launchFailure && crashed == null) return
+        if (primaryAppPkg == null && secondaryAppPkg == null && !launchFailure && forcedReason == null) return
+
+        val reason = forcedReason ?: failure ?: crashed ?: return
+        val failedPkg = failure?.let { text ->
+            Regex("""pkg=([^ ]+)""").find(text)?.groupValues?.getOrNull(1)
+        }?.takeIf { it.isNotBlank() }
+        val target = when {
+            forcedReason != null && expectedPackage != null -> expectedPackage
+            failedPkg != null && (failedPkg == primaryAppPkg || failedPkg == secondaryAppPkg) -> failedPkg
+            expectedPackage != null -> expectedPackage
+            else -> secondaryAppPkg ?: primaryAppPkg
+        }
+        if (target != null && target != primaryAppPkg && target != secondaryAppPkg) {
+            closeGuestApp(target)
+            stopGuestPackage(target)
+        }
+        Diagnostics.breadcrumb("launch.fail", "${target ?: ""} | $reason")
+
+        if (target != null && target == secondaryAppPkg) {
+            secondaryAppPkg = null
+            dualPaneManager.allowGuestInOtherPane = false
+            closeGuestApp(target)
+            stopGuestPackage(target)
+        } else if (target != null && target == primaryAppPkg) {
+            if (secondaryAppPkg != null) {
+                val kept = secondaryAppPkg
+                primaryAppPkg = kept
+                secondaryAppPkg = null
+                primaryAppSide = primaryAppSide.opposite()
+                primaryAppRatio = primaryAppRatio.complement()
+                dualPaneManager.allowGuestInOtherPane = false
+                closeGuestApp(target)
+                stopGuestPackage(target)
+            } else {
+                primaryAppPkg = null
+                dualPaneManager.allowGuestInOtherPane = false
+                closeGuestApp(target)
+                stopGuestPackage(target)
+            }
+        }
+        clearLaunchLock()
+        syncWorkspaceAndApplySplit()
+        renderGrid()
+        showLaunchError(IllegalStateException("应用启动失败，已回到应用面板。$reason"))
+    }
+
+    private fun recentGuestCrash(): String? {
+        if (Build.VERSION.SDK_INT < 30 || launchStartedAt <= 0L) return null
+        return runCatching {
+            val manager = getSystemService(ActivityManager::class.java) ?: return null
+            val exits = manager.getHistoricalProcessExitReasons(packageName, 0, 16)
+            val now = System.currentTimeMillis()
+            for (info in exits) {
+                val name = info.processName ?: continue
+                if (!isGuestProcessName(name)) continue
+                if (info.timestamp <= lastRecoveredGuestExitAt) continue
+                if (info.timestamp + 2_000L < launchStartedAt) continue
+                if (now - info.timestamp > 20_000L) continue
+                if (info.reason == ApplicationExitInfo.REASON_CRASH ||
+                    info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE
+                ) {
+                    lastRecoveredGuestExitAt = info.timestamp
+                    return info.description ?: name
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun isGuestProcessName(name: String): Boolean {
+        if (name.endsWith(":p0") || name.endsWith(":p1") || name.endsWith(":p2") || name.endsWith(":p3")) {
+            return true
+        }
+        val primary = primaryAppPkg
+        val secondary = secondaryAppPkg
+        if (primary != null && (name == primary || name.startsWith("$primary:"))) return true
+        if (secondary != null && (name == secondary || name.startsWith("$secondary:"))) return true
+        return false
+    }
+
     private fun showLaunchError(error: Throwable) {
+        if (guestFailureDialogShowing || isFinishing || isDestroyed) return
+        guestFailureDialogShowing = true
         AlertDialog.Builder(this)
             .setTitle("虚拟启动不可用")
             .setMessage(error.message ?: "未知错误")
             .setPositiveButton("知道了", null)
+            .setOnDismissListener { guestFailureDialogShowing = false }
             .show()
     }
 

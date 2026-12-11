@@ -217,6 +217,7 @@ public final class GuestWorkspaceOverlay {
             // Preview before drag must match this pane's own width. The persisted
             // ratio is the primary pane; the secondary pane occupies the complement.
             currentRatioId = state.ratioIdForPackage(guestPackage);
+            applyVisiblePaneLayout();
 
             if (isFullScreen) {
                 leftResizeHandle.setVisibility(View.VISIBLE);
@@ -241,6 +242,43 @@ public final class GuestWorkspaceOverlay {
                 alignSideHandlesToScreen();
                 updateSystemGestureExclusion();
             });
+        }
+
+        /**
+         * Use the pane's actual screen position and width for the landing preview.
+         * Stored side can lag behind the visible pane, which made the right handle
+         * show the left preview.
+         */
+        private void applyVisiblePaneLayout() {
+            Activity activity = activityRef.get();
+            if (activity == null || activity.getWindow() == null) {
+                return;
+            }
+            View decor = activity.getWindow().getDecorView();
+            if (decor == null || decor.getWidth() <= 0) {
+                return;
+            }
+            int[] loc = new int[2];
+            decor.getLocationOnScreen(loc);
+            DisplayMetrics dm = new DisplayMetrics();
+            activity.getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+            int screenWidth = dm.widthPixels;
+            if (screenWidth <= 0) {
+                return;
+            }
+            int paneWidth = decor.getWidth();
+            int center = loc[0] + paneWidth / 2;
+            currentSide = center >= screenWidth / 2
+                    ? WorkspaceOverlayState.SIDE_RIGHT
+                    : WorkspaceOverlayState.SIDE_LEFT;
+            float fraction = paneWidth / (float) screenWidth;
+            if (fraction >= 0.92f) {
+                isFullScreen = true;
+                currentRatioId = WorkspaceOverlayState.RATIO_FULL;
+            } else {
+                isFullScreen = false;
+                currentRatioId = WorkspaceOverlayState.snapRatioFromFraction(fraction);
+            }
         }
 
         /** Keep every side handle on the same screen center, even when this pane insets system bars. */
@@ -505,6 +543,7 @@ public final class GuestWorkspaceOverlay {
                             ViewParent parent = v.getParent();
                             if (parent != null) parent.requestDisallowInterceptTouchEvent(true);
                             downRawX = event.getRawX();
+                            applyVisiblePaneLayout();
                             pendingRatioId = currentRatioId;
                             pendingSideId = currentSide;
                             String label = buildPreviewLabel(pendingRatioId, pendingSideId);
@@ -609,6 +648,7 @@ public final class GuestWorkspaceOverlay {
                             if (parent != null) parent.requestDisallowInterceptTouchEvent(true);
                             downRawX = event.getRawX();
                             downRawY = event.getRawY();
+                            applyVisiblePaneLayout();
                             targetSide = currentSide;
                             dismissPending = false;
                             updateDragPreview(true, currentRatioId, currentSide, buildPreviewLabel(currentRatioId, currentSide));

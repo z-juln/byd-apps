@@ -94,10 +94,24 @@ public final class WorkspaceOverlayState {
         props.setProperty(KEY_PRIMARY_SIDE, primarySide != null ? primarySide : SIDE_LEFT);
         props.setProperty(KEY_SECONDARY_PKG, secondaryPackage != null ? secondaryPackage : "");
         File file = new File(context.getFilesDir(), STATE_FILE);
-        try (FileOutputStream fos = new FileOutputStream(file)) {
+        File tmp = new File(context.getFilesDir(), STATE_FILE + ".tmp");
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
             props.store(fos, null);
             fos.getFD().sync();
         } catch (Throwable ignored) {
+            // Keep the previous state if this write cannot finish.
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            return;
+        }
+        if (file.exists() && !file.delete()) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            return;
+        }
+        if (!tmp.renameTo(file)) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
         }
     }
 

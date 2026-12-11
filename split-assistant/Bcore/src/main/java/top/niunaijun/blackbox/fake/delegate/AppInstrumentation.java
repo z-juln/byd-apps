@@ -160,10 +160,10 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.activity.create.ok", "activity=" + name);
         } catch (RuntimeException error) {
             top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.activity.create.fail", "activity=" + name, error);
-            throw error;
+            containActivityFailure(activity, error);
         } catch (Error error) {
             top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.activity.create.fail", "activity=" + name, error);
-            throw error;
+            containActivityFailure(activity, error);
         }
     }
 
@@ -179,10 +179,27 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.activity.create.ok", "activity=" + name);
         } catch (RuntimeException error) {
             top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.activity.create.fail", "activity=" + name, error);
-            throw error;
+            containActivityFailure(activity, error);
         } catch (Error error) {
             top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.activity.create.fail", "activity=" + name, error);
-            throw error;
+            containActivityFailure(activity, error);
+        }
+    }
+
+    private void containActivityFailure(Activity activity, Throwable error) {
+        try {
+            top.niunaijun.blackbox.fake.frameworks.VirtualServiceFailure.record(
+                    "guest.activity",
+                    activity == null ? null : activity.getPackageName(),
+                    error == null ? "activity failed" : error.getClass().getSimpleName() + ": " + error.getMessage()
+            );
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (activity != null && !activity.isFinishing()) {
+                activity.finish();
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -194,6 +211,9 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             super.callActivityOnResume(activity);
             ContainerWindowConfig.applyAfterCreate(activity);
             GuestWorkspaceOverlay.attachOrUpdate(activity);
+            top.niunaijun.blackbox.fake.frameworks.VirtualLaunchProgress.markShown(
+                    activity == null ? null : activity.getPackageName()
+            );
             top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.activity.resume.ok", "activity=" + name);
         } catch (RuntimeException error) {
             top.niunaijun.blackbox.utils.GuestDiagLog.logFailure("guest.activity.resume.fail", "activity=" + name, error);
