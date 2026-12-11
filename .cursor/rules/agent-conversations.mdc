@@ -1,0 +1,17 @@
+---
+description: 将当前 Agent 对话自动追加到仓库对话记录
+alwaysApply: true
+---
+
+# Agent 对话记录
+
+后续开发时自动把当前对话补充进 `docs/agent-conversations/`，不必等用户再次要求导出。
+
+- 接手时先读 `docs/agent-conversations/README.md` 和对应对话文件。
+- 同一段对话追加到已有 Markdown 文件；没有对应文件时新建。
+- 主对话继续追加到 `docs/agent-conversations/split-assistant-main.md`。
+- 每完成一项用户请求后，按时间顺序追加用户原话、助手回复、关键命令和结果、改动文件、验证结果。
+- 追加后更新 `README.md` 的当前进度、未完成事项和文件索引。
+- 不写密钥、令牌、密码、账号凭据和完整的内部系统提示。
+- 用户没有要求提交时，不要单独为对话记录提交。
+- 详细约定见 `CONTRIBUTING.md` 的「Agent 对话记录」。
