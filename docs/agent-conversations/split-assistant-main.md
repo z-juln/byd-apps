@@ -21862,3 +21862,15 @@ commit & push，@split-assistant/TODO.md 也一起
 本次提交包含此前尚未提交的解锁查询修复、启动失败收回、落地预览修复、关闭一侧后的黑屏修复，以及这次的问题记录。提交为 `9f19fc1`。
 
 推送结果：`9f19fc1` 和随后的交接编号记录 `4c6b3b5` 已推到 `origin/master`。没有打 tag，没有发 GitHub release。
+
+## 系统通知 · Friday, Dec 11, 2026, 8:28 PM (UTC+8)
+
+后台检查任务完成。检查发生在 20:23，当时分屏助手主界面在前台，闪查已不在前台。20:22 的记录显示闪查多次创建并恢复，20:22:30 仍有未完成的任务过渡。这些结果已经用于记录全屏回到分屏后的问题。安装包仍在 `/Users/juln/Downloads/split-assistant-0.0.5-alpha.apk`，`master` 与 `origin/master` 一致。这个问题仍未修复。
+
+## 用户 414 · Friday, Dec 11, 2026, 8:29 PM (UTC+8)
+
+commit & push
+
+### 助手
+
+按用户要求提交后台检查的补记，并推送到远程。没有打 tag，也没有发 GitHub release。版本仍是 `0.0.5-alpha`。

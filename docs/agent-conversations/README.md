@@ -8,7 +8,7 @@
 
 - 仓库：`https://github.com/z-juln/byd-apps.git`
 - 分支：`master`
-- 最新提交：`fe8d1fc` 文档：[root] 补上换机记录的推送结果。代码和问题记录在 `9f19fc1`。
+- 最新提交：后台检查补记随这次提交保存。代码和问题记录在 `9f19fc1`。
 - 应用：`split-assistant`，包名 `com.byd.splitassistant`
 - 版本仍是 `0.0.5-alpha`，`versionCode = 7`。未要求升版本，也未打 tag、未发 GitHub release。
 - 最近交付的安装包：`/Users/juln/Downloads/split-assistant-0.0.5-alpha.apk`。这是本机路径，换电脑后需要重新编译，或从这台机器拷走。包内版本是 `0.0.5-alpha`，`versionCode=7`。
