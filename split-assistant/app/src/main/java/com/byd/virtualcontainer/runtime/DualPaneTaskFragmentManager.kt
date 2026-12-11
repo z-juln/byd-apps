@@ -50,11 +50,22 @@ class DualPaneTaskFragmentManager(
     private val fragmentActivityCounts = ConcurrentHashMap<IBinder, Int>()
     private val fragmentActivities = ConcurrentHashMap<IBinder, List<IBinder>>()
     @Volatile private var lastOtherGuestActivityToken: IBinder? = null
+    @Volatile private var lastOtherGuestPackage: String? = null
+    @Volatile private var primaryGuestPackage: String? = null
+    @Volatile private var secondaryGuestPackage: String? = null
     @Volatile private var pendingSecondaryPlacement = false
     @Volatile private var pendingFirstPlacement = false
     @Volatile private var pendingRestoreAdjacent = false
     /** True only while a second guest is allowed to live in the picker pane. */
     @Volatile var allowGuestInOtherPane: Boolean = false
+
+    fun noteGuestPackages(primaryPackage: String?, secondaryPackage: String?) {
+        primaryGuestPackage = primaryPackage
+        secondaryGuestPackage = secondaryPackage
+        if (secondaryPackage == null) {
+            lastOtherGuestPackage = null
+        }
+    }
     private var pendingSide: SplitSide = SplitSide.LEFT
     private var pendingRatio: WorkspaceRatio = WorkspaceRatio.HALF
     @Volatile private var lastPrimaryGuestActivityToken: IBinder? = null
@@ -366,10 +377,21 @@ class DualPaneTaskFragmentManager(
     fun onGuestActivityReady(activityToken: IBinder, packageName: String) {
         Log.i(TAG, "onGuestActivityReady pkg=$packageName allowOther=$allowGuestInOtherPane")
         if (allowGuestInOtherPane) {
+            // A width change recreates the primary guest. That ready event must not replace
+            // the other-pane token, or fullscreen promotion reparents the primary activity
+            // onto the fragment that already owns it and WindowManager aborts the transition.
+            val primaryPkg = primaryGuestPackage
+            if (primaryPkg != null && packageName == primaryPkg) {
+                lastPrimaryGuestActivityToken = activityToken
+                Log.i(TAG, "onGuestActivityReady: keep other-pane token, primary pkg=$packageName")
+                return
+            }
             lastOtherGuestActivityToken = activityToken
+            lastOtherGuestPackage = packageName
             return
         }
         lastPrimaryGuestActivityToken = activityToken
+        if (primaryGuestPackage == null) primaryGuestPackage = packageName
         val primary = primaryAppFragmentToken ?: return
         val other = otherPaneFragmentToken ?: return
         val owner = getHostActivityToken() ?: return
@@ -578,14 +600,34 @@ class DualPaneTaskFragmentManager(
                 wct.clearAdjacentTaskFragments(oldPrimary)
             }
 
-            val otherGuests = fragmentActivities[oldOther].orEmpty().filter { it != ownerToken }
-                .ifEmpty { listOfNotNull(lastOtherGuestActivityToken) }
+            val primaryMembers = oldPrimary?.let { fragmentActivities[it].orEmpty() }.orEmpty()
+            val otherGuests = fragmentActivities[oldOther].orEmpty()
+                .filter { token ->
+                    token != ownerToken &&
+                        token != lastPrimaryGuestActivityToken &&
+                        token !in primaryMembers
+                }
+                .ifEmpty {
+                    val fallback = lastOtherGuestActivityToken
+                    val fallbackIsPrimary = lastOtherGuestPackage != null &&
+                        lastOtherGuestPackage == primaryGuestPackage
+                    if (fallback == null ||
+                        fallbackIsPrimary ||
+                        fallback == lastPrimaryGuestActivityToken ||
+                        fallback in primaryMembers
+                    ) {
+                        emptyList()
+                    } else {
+                        listOf(fallback)
+                    }
+                }
 
             if (oldPrimary != null && otherGuests.isNotEmpty()) {
                 otherGuests.forEach { guestToken ->
                     Log.i(TAG, "promote: reparenting surviving guest onto primary TF")
                     wct.reparentActivityToTaskFragment(oldPrimary, guestToken)
                 }
+                lastPrimaryGuestActivityToken = otherGuests.last()
                 lastOtherGuestActivityToken = null
                 setFragmentBounds(wct, oldPrimary, full)
                 setFragmentBounds(wct, oldOther, full)
@@ -643,8 +685,12 @@ class DualPaneTaskFragmentManager(
             setFragmentWindowingMode(wct, otherToken, WINDOWING_MODE_MULTI_WINDOW)
 
             // Any non-host activity currently stacked on the picker pane must move back to primary.
-            val strayGuests = fragmentActivities[otherToken].orEmpty().filter { it != ownerToken }
-                .ifEmpty { listOfNotNull(lastOtherGuestActivityToken) }
+            val primaryMembers = fragmentActivities[primaryToken].orEmpty()
+            val strayGuests = fragmentActivities[otherToken].orEmpty()
+                .filter { it != ownerToken && it !in primaryMembers }
+                .ifEmpty {
+                    listOfNotNull(lastOtherGuestActivityToken).filter { it !in primaryMembers }
+                }
             strayGuests.forEach { guestToken ->
                 Log.i(TAG, "Reparenting guest from picker pane back to primary")
                 wct.reparentActivityToTaskFragment(primaryToken, guestToken)

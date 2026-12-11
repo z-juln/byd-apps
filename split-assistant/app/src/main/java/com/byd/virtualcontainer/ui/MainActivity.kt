@@ -905,6 +905,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun persistOverlayStateOnly() {
+        dualPaneManager.noteGuestPackages(primaryAppPkg, secondaryAppPkg)
         WorkspaceOverlayState.save(
             this,
             primaryAppRatio.id,
