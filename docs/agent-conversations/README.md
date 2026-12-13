@@ -1,6 +1,6 @@
 # 换机继续用的交接说明
 
-导出时间：2026-12-13 19:00（UTC+8）
+导出时间：2026-12-13 19:02（UTC+8）
 
 这份目录保存本仓库相关的 Agent 对话，方便换电脑后接着做。
 
@@ -17,11 +17,11 @@
 - 18:37 车机诊断：新包装上后闪查仍因 `requested userId is not valid` 崩溃，日志没有 `guest.window.user.rewrite`。
 - 18:51 车机确认：闪查能出界面；获焦后因 IME `INTERACT_ACROSS_USERS_FULL` 崩。`一个` 加固 so `SIGBUS(0xdead7001)` 杀 `:p0`。
 - 车机确认闪查可用。18:55 包含窗口 userId 与 IME 跨用户修复。
-- 「一个」（`com.hihanhan.one.rt45`）加固 `SIGBUS` 仍未修，等下一份诊断包。
+- 19:00 诊断：`一个` 在 `makeApplication` 里被加固 so 主动 `SIGBUS` 到 `0xdead7001`。初始 dex 没有 `CoreComponentFactory`。
 
 ## 还没做完的事
 
-- 收到「一个」的诊断包后继续修加固崩溃。
+- `一个`（`com.hihanhan.one.rt45`）加固壳拒绝容器，需要单独做壳兼容，现有 Java hook 盖不住。
 - 版本仍是 `0.0.5-alpha` / `versionCode=7`。未打 tag，未发 GitHub release。
 - 用户未要求提交前，不要提交本轮修复。
 - 全屏拖回分屏时主面板任务片段绘制超时 / SystemUI 崩溃（用户 413）仍未修。

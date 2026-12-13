@@ -22000,3 +22000,26 @@ commit & push
 车机确认闪查可用。「一个」的加固 `SIGBUS` 仍未修，等下一份诊断包再继续。按要求提交并推送当前修复，不升版本，不打 tag，不发 GitHub release。
 
 推送结果：`557ad25` 已推到 `origin/master`。没有打 tag，没有发 GitHub release。
+
+## 用户 420 · Sunday, Dec 13, 2026, 7:01 PM (UTC+8)
+
+@/Users/juln/Downloads/split-assistant-diag-20261213-190032.zip
+
+### 助手
+
+新包已装上（`installPackageLI`）。闪查路径不再出现 `INTERACT_ACROSS_USERS_FULL`。`一个`（`com.hihanhan.one.rt45`）在 18:59:19 进入 `makeApplication`，类名 `v1cee5161.l1cee5161`。
+
+紧接着两步：
+
+- `LoadedApk` 找不到 `androidx.core.app.CoreComponentFactory`。壳的初始 dex 里没有真实代码，框架记了错误后继续。
+- 18:59:20 主线程 `SIGBUS`，`pc=0xdead7001`，其余寄存器为 0。进程 `:p1` pid=16888 被杀。没有 Java 异常栈。
+
+这是加固 so（`files/.ss/l1cee5161.so`）主动跳到非法地址结束进程，用来拒绝容器环境。和闪查的窗口 / 输入法问题不是同一条路径。这次没有改代码。
+
+## 用户 421 · Sunday, Dec 13, 2026, 9:06 PM (UTC+8)
+
+所以是他的放模拟器机制？还是防什么的
+
+### 助手
+
+这次不是防模拟器。车机是真机，「一个」死在分屏助手的虚拟环境里。壳常见会同时防虚拟多开、调试、重打包和模拟器；这次日志只能确定它发现自己跑在容器里之后主动退出。没有改代码。
