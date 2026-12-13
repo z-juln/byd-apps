@@ -9,6 +9,8 @@ import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
+import top.niunaijun.blackbox.utils.GuestDiagLog;
+import top.niunaijun.blackbox.utils.WindowSessionArgs;
 
 
 /**
@@ -49,23 +51,42 @@ public class IWindowSessionProxy extends BinderInvocationStub {
         return super.getProxyInvocation();
     }
 
+    private static void rewritePackageName(Object[] args) {
+        if (args == null) {
+            return;
+        }
+        for (Object arg : args) {
+            if (arg instanceof WindowManager.LayoutParams) {
+                ((WindowManager.LayoutParams) arg).packageName = BlackBoxCore.getHostPkg();
+            }
+        }
+    }
+
     @ProxyMethod("addToDisplay")
     public static class AddToDisplay extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            for (Object arg : args) {
-                if (arg == null) {
-                    continue;
-                }
-                if (arg instanceof WindowManager.LayoutParams) {
-                    ((WindowManager.LayoutParams) arg).packageName = BlackBoxCore.getHostPkg();
-                }
-            }
+            rewritePackageName(args);
             return method.invoke(who, args);
         }
     }
 
     @ProxyMethod("addToDisplayAsUser")
-    public static class AddToDisplayAsUser extends AddToDisplay {
+    public static class AddToDisplayAsUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            rewritePackageName(args);
+            int hostUser = BlackBoxCore.getHostUserId();
+            String before = WindowSessionArgs.summarize(args);
+            Integer previous = WindowSessionArgs.rewriteAddToDisplayAsUserId(args, hostUser);
+            GuestDiagLog.log(
+                    "guest.window.user.rewrite",
+                    "host=" + hostUser
+                            + " before=" + before
+                            + " after=" + WindowSessionArgs.summarize(args)
+                            + " changed=" + previous
+            );
+            return method.invoke(who, args);
+        }
     }
 }

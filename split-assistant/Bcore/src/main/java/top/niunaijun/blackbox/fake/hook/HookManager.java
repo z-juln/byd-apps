@@ -25,6 +25,7 @@ import top.niunaijun.blackbox.fake.service.IDevicePolicyManagerProxy;
 import top.niunaijun.blackbox.fake.service.IDisplayManagerProxy;
 import top.niunaijun.blackbox.fake.service.IFingerprintManagerProxy;
 import top.niunaijun.blackbox.fake.service.IGraphicsStatsProxy;
+import top.niunaijun.blackbox.fake.service.IInputMethodManagerProxy;
 import top.niunaijun.blackbox.fake.service.IJobServiceProxy;
 import top.niunaijun.blackbox.fake.service.ILauncherAppsProxy;
 import top.niunaijun.blackbox.fake.service.ILocationManagerProxy;
@@ -91,6 +92,7 @@ public class HookManager {
             addInjector(new IAppWidgetManagerProxy());
             addInjector(new ContentServiceStub());
             addInjector(new IWindowManagerProxy());
+            addInjector(new IInputMethodManagerProxy());
             addInjector(new IUserManagerProxy());
             if (Build.VERSION.SDK_INT >= 33) {
                 addInjector(new ILocaleManagerProxy());

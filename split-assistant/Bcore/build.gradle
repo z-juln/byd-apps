@@ -88,4 +88,6 @@ dependencies {
     implementation project(':Bcore:pine-core')
     implementation project(':Bcore:pine-xposed')
     implementation project(':Bcore:pine-xposed-res')
+
+    testImplementation 'junit:junit:4.13.2'
 }

@@ -599,8 +599,10 @@ public class BActivityThread extends IBActivityThread.Stub {
 
     public static Context createPackageContext(ApplicationInfo info) {
         try {
-            return BlackBoxCore.getContext().createPackageContext(info.packageName,
+            Context context = BlackBoxCore.getContext().createPackageContext(info.packageName,
                     Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
+            top.niunaijun.blackbox.utils.HostWindowUser.align(context);
+            return context;
         } catch (Exception e) {
             e.printStackTrace();
             top.niunaijun.blackbox.utils.GuestDiagLog.logFailure(

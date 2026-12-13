@@ -21876,3 +21876,125 @@ commit & push
 按用户要求提交后台检查的补记，并推送到远程。没有打 tag，也没有发 GitHub release。版本仍是 `0.0.5-alpha`。
 
 推送结果：`6d83fc6` 已推到 `origin/master`。
+
+## 用户 415 · Sunday, Dec 13, 2026, 6:14 PM (UTC+8)
+
+@/Users/juln/Downloads/split-assistant-diag-20261213-180231.zip 排查一下，有bug
+
+### 助手
+
+使用 systematic-debugging 排查诊断包。
+
+**现象**
+- 车机 Di150VCP，分屏助手 `0.0.5-alpha` / `versionCode=7`，进程 `uid=1010190 user=10`
+- 启动虚拟应用闪查 `com.bydapps.flashcheck` 后，guest 在 `handleResumeActivity` → `WindowManager.addView` 崩溃
+- 异常：`android.view.WindowManager$BadTokenException: Unable to add Window ... -- requested userId is not valid`
+- 随后 `:p0` 进程退出（`process-exit.txt` reason=crash）；重启路径里还有 `IJobScheduler.schedule` 的 NPE（`JobInfo` 代理结果为 null）
+
+**时间线（breadcrumb）**
+- 18:02:14 启动闪查，`guest.initProcess userId=0`
+- 18:02:16.889 / .916 `guest.activity.resume.begin/ok`
+- 18:02:16.948 FATAL BadTokenException
+- 18:02:17.394 `launch.fail | crash`；进程重启后再 bind，仍无法稳定展示
+
+**根因**
+- 宿主跑在真实 Android 用户 10；虚拟 guest 上下文的 `Context.getUserId()` 为虚拟用户 0
+- API 30+ `ViewRootImpl.setView` 走 `IWindowSession.addToDisplayAsUser(..., userId)`
+- WMS 校验：请求 userId 与调用进程 UID 所属用户不一致且无权冒充时返回 `ADD_INVALID_USER`
+- 既有 `IWindowSessionProxy` 只改了 `LayoutParams.packageName`，没有把 `addToDisplayAsUser` 的 userId 改写成 `BlackBoxCore.getHostUserId()`
+- 同类改写已存在于 `IUserManagerProxy` / `ILocaleManagerProxy`，窗口路径漏了
+
+**修复**
+- 新增 `WindowSessionArgs`：按 AOSP 签名，在 LayoutParams 后第 3 个 int（userId）改写为宿主用户；单测不改写 displayId=0
+- `IWindowSessionProxy.AddToDisplayAsUser` 调用上述改写，并打 `guest.window.user.rewrite` 诊断日志
+- `IJobServiceProxy.schedule/enqueue`：代理 `JobInfo` 为 null 时返回 `0`（RESULT_FAILURE），避免二次 NPE
+
+**改动文件**
+- `split-assistant/Bcore/src/main/java/top/niunaijun/blackbox/utils/WindowSessionArgs.java`（新增）
+- `split-assistant/Bcore/src/test/java/top/niunaijun/blackbox/utils/WindowSessionArgsTest.java`（新增）
+- `split-assistant/Bcore/src/main/java/top/niunaijun/blackbox/fake/service/IWindowSessionProxy.java`
+- `split-assistant/Bcore/src/main/java/top/niunaijun/blackbox/fake/service/IJobServiceProxy.java`
+- `split-assistant/Bcore/build.gradle`（`testImplementation junit`）
+
+**验证**
+- 用 Python 复现改写逻辑：虚拟 userId=0 → 10，displayId=0 保持不变，通过
+- Gradle 单测 / 编译：本机 NDK `/Users/juln/Library/Android/sdk/ndk/25.1.8937393` 缺少 `source.properties`，`./gradlew :Bcore:testDebugUnitTest` 配置阶段失败，未能出包
+- 未要求升版本、提交或推送
+
+**待车机确认**
+- 补全/修复 NDK 后 `./gradlew :app:assembleDebug`，装到车机再开闪查；breadcrumb 应出现 `guest.window.user.rewrite from=0 to=10`，且不再 BadToken
+- 全屏拖回分屏超时 / SystemUI 崩溃问题仍未修（用户 413）
+
+## 用户 416 · Sunday, Dec 13, 2026, 6:29 PM (UTC+8)
+
+修
+
+### 助手
+
+按上一轮说的，修好本机构建环境并打出带 userId 修复的调试包。版本仍是 `0.0.5-alpha` / `versionCode=7`。未提交。
+
+**本机环境**
+- NDK `25.1.8937393` 缺 `source.properties`，已写成 `Pkg.Revision = 25.1.8937393`，并删掉空的 `package.xml`
+- 用 sdkmanager 装了 `platforms;android-30`、`platforms;android-34`、`build-tools;30.0.3`、`build-tools;34.0.0`
+- JDK 使用 Android Studio JBR
+
+**验证**
+- `./gradlew :Bcore:testDebugUnitTest --tests top.niunaijun.blackbox.utils.WindowSessionArgsTest :app:assembleDebug` 成功，约 1 分 45 秒
+- 单测 3 个，`failures=0`
+- APK：`split-assistant/app/build/outputs/apk/debug/app-debug.apk`，已复制到 `/Users/juln/Downloads/split-assistant-0.0.5-alpha.apk`
+- `aapt dump badging`：`com.byd.splitassistant`，`versionCode=7`，`versionName=0.0.5-alpha`
+- `adb devices` 无设备，未安装到车机
+
+车机上安装后打开闪查，breadcrumb 里应出现 `guest.window.user.rewrite from=0 to=10`，且不再报 `requested userId is not valid`。
+
+## 用户 417 · Sunday, Dec 13, 2026, 6:38 PM (UTC+8)
+
+@/Users/juln/Downloads/split-assistant-diag-20261213-183757.zip
+
+### 助手
+
+新诊断包是装上 18:34 调试包之后的。`lastUpdate` 对应 `installPackageLI`，版本仍是 `0.0.5-alpha` / `versionCode=7`。18:37 两次打开闪查，仍在 `handleResumeActivity` 加窗口时崩溃：`requested userId is not valid`。日志里没有 `guest.window.user.rewrite`，所以上一轮只改 `addToDisplayAsUser` 第 3 个 int 的路径没有改到真正的 userId。
+
+**这次改动**
+- 创建页和恢复页之前，把 Activity / ContextImpl 的 `mUser` 改成宿主用户，并打 `guest.window.user.context`
+- 清掉 `WindowManagerGlobal.sWindowSession`，之后任何返回 `IWindowSession` 的调用都包一层
+- `addToDisplayAsUser` 跳过可见性和 displayId，把后面为 0 或负数的 userId 改成宿主用户，并总是打 `guest.window.user.rewrite`（含改写前后的 int 列表）
+
+**验证**
+- `WindowSessionArgsTest` 通过（含「前面已经是宿主用户、后面仍是 0」的用例）
+- `./gradlew :app:assembleDebug` 成功
+- 新包覆盖 `/Users/juln/Downloads/split-assistant-0.0.5-alpha.apk`，版本未升
+- 未提交。车机未连接，需要再装一次
+
+下次诊断包里应能看到 `guest.window.user.context` 或 `guest.window.user.rewrite`。若仍崩溃，rewrite 行里的 before/after 能看出 userId 落在哪个参数。
+
+## 用户 418 · Sunday, Dec 13, 2026, 6:53 PM (UTC+8)
+
+@/Users/juln/Downloads/split-assistant-diag-20261213-185133.zip 闪查第一次打开成功了，第二次打开出现界面，然后异常，容器闪退；一个.apk直接打开会容器闪退
+
+### 助手
+
+**闪查**
+- 窗口 userId 修复生效：`guest.window.user.context from=0 to=10`，`addToDisplayAsUser` 里 userId 已是 10，界面能出来。
+- 第二次（以及第一次获得焦点后）崩在输入法：`SecurityException: INTERACT_ACROSS_USERS_FULL`，栈在 `IInputMethodManager.startInputOrWindowGainedFocus`。
+- 上一版改写误把 `requestedVisibleTypes=-9` 改成了 10（日志 `before=4,0,10,-9 after=4,0,10,10`）。已改回只改写 userId 槽位。
+
+**一个（com.hihanhan.one.rt45）**
+- 安装成功，启动后 native `SIGBUS`，fault `0xdead7001`，来自加固 so `files/.ss/l1cee5161.so`。Application 类名 `v1cee5161.l1cee5161`。这是壳/反虚拟环境行为，和闪查的 Java 崩溃不是同一条路径。容器侧表现为 `:p0` 进程被杀。
+
+**本轮修复**
+- 新增 `IInputMethodManagerProxy`：改写 IME 的 userId / EditorInfo.packageName，捕获跨用户 SecurityException 并返回失败，避免 guest 进程被打死。
+- 收紧 `WindowSessionArgs`：只改 LayoutParams 后第 3 个 int（userId），不再动 requestedVisibleTypes。
+- 新包：`/Users/juln/Downloads/split-assistant-0.0.5-alpha.apk`，版本仍 `0.0.5-alpha` / `versionCode=7`。单测 4 通过。未提交。
+
+「一个」的加固崩溃本轮未解；需要单独做壳兼容或先标为不支持。
+
+## 用户 419 · Sunday, Dec 13, 2026, 7:00 PM (UTC+8)
+
+闪查可以了，一个还不行，先commit & push
+
+等我发你诊断包，然后继续修
+
+### 助手
+
+车机确认闪查可用。「一个」的加固 `SIGBUS` 仍未修，等下一份诊断包再继续。按要求提交并推送当前修复，不升版本，不打 tag，不发 GitHub release。

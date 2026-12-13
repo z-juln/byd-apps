@@ -23,6 +23,7 @@ import top.niunaijun.blackbox.fake.service.IActivityClientProxy;
 import top.niunaijun.blackbox.core.env.ContainerWindowConfig;
 import top.niunaijun.blackbox.core.env.GuestWorkspaceOverlay;
 import top.niunaijun.blackbox.utils.HackAppUtils;
+import top.niunaijun.blackbox.utils.HostWindowUser;
 import top.niunaijun.blackbox.utils.compat.ActivityCompat;
 import top.niunaijun.blackbox.utils.compat.ActivityManagerCompat;
 import top.niunaijun.blackbox.utils.compat.ContextCompat;
@@ -153,6 +154,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         String name = activity == null ? "null" : activity.getClass().getName();
         top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.activity.create.begin", "activity=" + name);
         try {
+            HostWindowUser.align(activity);
             checkActivity(activity);
             ContainerWindowConfig.applyBeforeCreate(activity);
             super.callActivityOnCreate(activity, icicle, persistentState);
@@ -172,6 +174,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         String name = activity == null ? "null" : activity.getClass().getName();
         top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.activity.create.begin", "activity=" + name);
         try {
+            HostWindowUser.align(activity);
             checkActivity(activity);
             ContainerWindowConfig.applyBeforeCreate(activity);
             super.callActivityOnCreate(activity, icicle);
@@ -208,6 +211,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         String name = activity == null ? "null" : activity.getClass().getName();
         top.niunaijun.blackbox.utils.GuestDiagLog.log("guest.activity.resume.begin", "activity=" + name);
         try {
+            HostWindowUser.align(activity);
             super.callActivityOnResume(activity);
             ContainerWindowConfig.applyAfterCreate(activity);
             GuestWorkspaceOverlay.attachOrUpdate(activity);

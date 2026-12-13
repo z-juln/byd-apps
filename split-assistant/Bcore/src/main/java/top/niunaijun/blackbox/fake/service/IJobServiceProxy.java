@@ -47,6 +47,10 @@ public class IJobServiceProxy extends BinderInvocationStub {
             JobInfo jobInfo = (JobInfo) args[0];
             JobInfo proxyJobInfo = BlackBoxCore.getBJobManager()
                     .schedule(jobInfo);
+            if (proxyJobInfo == null) {
+                // RESULT_FAILURE — avoid NPE when BJobManager cannot proxy the job.
+                return 0;
+            }
             args[0] = proxyJobInfo;
             return method.invoke(who, args);
         }
@@ -79,6 +83,9 @@ public class IJobServiceProxy extends BinderInvocationStub {
             JobInfo jobInfo = (JobInfo) args[0];
             JobInfo proxyJobInfo = BlackBoxCore.getBJobManager()
                     .schedule(jobInfo);
+            if (proxyJobInfo == null) {
+                return 0;
+            }
             args[0] = proxyJobInfo;
             return method.invoke(who, args);
         }
