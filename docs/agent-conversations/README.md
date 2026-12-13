@@ -8,7 +8,7 @@
 
 - 仓库：`https://github.com/z-juln/byd-apps.git`
 - 分支：`master`
-- 最新已推送提交仍是：`6d83fc6` 文档：[root] 保存后台检查完成后的对话补记。本轮车机诊断修复**尚未提交**。
+- 最新提交：`557ad25` 修复：[split-assistant] 车机多用户下子应用窗口和输入法不再把进程打死。
 - 应用：`split-assistant`，包名 `com.byd.splitassistant`
 - 版本仍是 `0.0.5-alpha`，`versionCode = 7`。未要求升版本，也未打 tag、未发 GitHub release。
 - 2026-12-13 诊断包：`/Users/juln/Downloads/split-assistant-diag-20261213-180231.zip`
